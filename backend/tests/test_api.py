@@ -1,0 +1,538 @@
+"""End-to-end API tests for BayaanAI backend."""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import wave
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+# Use an isolated temporary database & upload folder for tests
+TEST_DB = BACKEND_DIR / "test_bayaanai.db"
+TEST_UPLOADS = BACKEND_DIR / "test_uploads"
+os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
+os.environ["UPLOAD_DIR"] = str(TEST_UPLOADS)
+os.environ["JWT_SECRET_KEY"] = "test-secret-key-for-pytest-only-32chars"
+
+from app.database import Base, engine  # noqa: E402
+from main import app  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_test_env():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    TEST_UPLOADS.mkdir(parents=True, exist_ok=True)
+    yield
+    engine.dispose()
+    if TEST_DB.exists():
+        TEST_DB.unlink()
+    if TEST_UPLOADS.exists():
+        for f in TEST_UPLOADS.iterdir():
+            f.unlink(missing_ok=True)
+        TEST_UPLOADS.rmdir()
+
+
+def _make_wav_bytes(seconds: float = 0.5, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"\x00\x00" * int(seconds * sample_rate))
+    return buf.getvalue()
+
+
+def test_health_and_system_status():
+    with TestClient(app) as client:
+        r = client.get("/api/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+
+        langs = client.get("/api/languages")
+        assert langs.status_code == 200
+        codes = {x["code"] for x in langs.json()["languages"]}
+        assert {"auto", "ur", "en", "roman-ur", "hi", "hinglish", "pa", "bn", "ta"}.issubset(codes)
+
+        status = client.get("/api/system/status")
+        assert status.status_code == 200
+        assert "stt" in status.json()
+        assert "llm" in status.json()
+
+
+def test_support_ticket():
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/support",
+            json={
+                "name": "Test User",
+                "email": "test@example.com",
+                "subject": "Audio test",
+                "category": "technical",
+                "message": "Checking support endpoint persistence.",
+            },
+        )
+        assert r.status_code == 201
+        assert "ticket_id" in r.json()
+
+
+def test_auth_isolation_upload_edit_exports_and_delete():
+    with TestClient(app) as client:
+        # 1. Signup User A
+        u1 = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Ayesha Khan",
+                "email": "ayesha@example.com",
+                "password": "Password123!",
+            },
+        )
+        assert u1.status_code == 201
+        token_a = u1.json()["access_token"]
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+
+        # 2. Signup User B
+        u2 = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Bilal Ahmed",
+                "email": "bilal@example.com",
+                "password": "Password123!",
+            },
+        )
+        assert u2.status_code == 201
+        headers_b = {"Authorization": f"Bearer {u2.json()['access_token']}"}
+
+        # 3. Upload valid WAV under User A
+        wav_bytes = _make_wav_bytes()
+        up = client.post(
+            "/api/projects/upload",
+            headers=headers_a,
+            files={"file": ("lecture_urdu_en.wav", wav_bytes, "audio/wav")},
+            data={"title": "Distributed Systems Lecture", "source_type": "lecture", "language": "auto"},
+        )
+        assert up.status_code == 200
+        pid = up.json()["id"]
+
+        # 4. Reject invalid extension
+        bad_up = client.post(
+            "/api/projects/upload",
+            headers=headers_a,
+            files={"file": ("malware.exe", b"MZ", "application/octet-stream")},
+        )
+        assert bad_up.status_code == 400
+
+        # 5. Verify User B cannot access User A's project
+        forbidden = client.get(f"/api/projects/{pid}", headers=headers_b)
+        assert forbidden.status_code == 404
+
+        # 6. Verify HTTP Range media streaming works
+        media_full = client.get(f"/api/projects/{pid}/media", headers=headers_a)
+        assert media_full.status_code == 200
+        media_range = client.get(
+            f"/api/projects/{pid}/media",
+            headers={**headers_a, "Range": "bytes=0-99"},
+        )
+        assert media_range.status_code == 206
+        assert len(media_range.content) == 100
+
+        # 7. Save bilingual Urdu-English transcript + segments
+        save_res = client.patch(
+            f"/api/projects/{pid}/transcript",
+            headers=headers_a,
+            json={
+                "transcript": "[00:00.00] Lecturer: آج کے lecture میں ہم consensus algorithms discuss کریں گے۔",
+                "segments": [
+                    {
+                        "segment_index": 0,
+                        "start_time": 0.0,
+                        "end_time": 4.2,
+                        "speaker": "Lecturer",
+                        "language_label": "ur-en",
+                        "text": "آج کے lecture میں ہم consensus algorithms discuss کریں گے۔",
+                        "words": [],
+                    }
+                ],
+            },
+        )
+        assert save_res.status_code == 200
+        assert save_res.json()["saved"] is True
+
+        # 8. Add & toggle action item
+        act = client.post(
+            f"/api/projects/{pid}/action-items",
+            headers=headers_a,
+            json={"title": "Review Raft paper", "owner": "Ayesha", "priority": "high"},
+        )
+        assert act.status_code == 200
+        act_id = act.json()["id"]
+        tog = client.patch(
+            f"/api/projects/{pid}/action-items/{act_id}",
+            headers=headers_a,
+            json={"completed": True},
+        )
+        assert tog.status_code == 200
+        assert tog.json()["completed"] is True
+
+        # 9. Verify all 5 export formats (TXT, PDF, DOCX, SRT, VTT)
+        for fmt in ("txt", "pdf", "docx", "srt", "vtt"):
+            exp = client.get(f"/api/projects/{pid}/export.{fmt}", headers=headers_a)
+            assert exp.status_code == 200, f"Export {fmt} failed"
+            assert len(exp.content) > 10
+
+        # 10. Dashboard stats reflect real DB rows
+        stats = client.get("/api/dashboard/stats", headers=headers_a)
+        assert stats.status_code == 200
+        assert stats.json()["total_recordings"] == 1
+        assert stats.json()["total_exports"] == 5
+
+        # 10b. Restore original transcript preserves initial text
+        edit2 = client.patch(
+            f"/api/projects/{pid}/transcript",
+            headers=headers_a,
+            json={"transcript": "Temporary overwrite"},
+        )
+        assert edit2.status_code == 200
+        restored = client.post(f"/api/projects/{pid}/transcript/restore", headers=headers_a)
+        assert restored.status_code == 200
+        assert "consensus algorithms" in restored.json()["transcript"]
+
+        # 10c. Honest 503 when no LLM provider is configured/running (never fakes AI output)
+        orig_gemini = os.environ.get("GEMINI_API_KEY", "")
+        orig_openai = os.environ.get("OPENAI_API_KEY", "")
+        from app.config import get_settings
+        get_settings.cache_clear()
+        os.environ["GEMINI_API_KEY"] = ""
+        os.environ["OPENAI_API_KEY"] = ""
+        os.environ["OLLAMA_URL"] = "http://127.0.0.1:59999/api/generate"
+        get_settings.cache_clear()
+        sum_fail = client.post(
+            f"/api/projects/{pid}/summarize",
+            headers=headers_a,
+            json={"language": "English", "style": "Short"},
+        )
+        assert sum_fail.status_code == 503
+        os.environ["GEMINI_API_KEY"] = orig_gemini
+        os.environ["OPENAI_API_KEY"] = orig_openai
+        get_settings.cache_clear()
+
+        # 10d. Profile update & password change
+        prof = client.patch(
+            "/api/auth/profile",
+            headers=headers_a,
+            json={
+                "full_name": "Ayesha K.",
+                "default_transcription_language": "ur",
+                "default_summary_language": "Roman Urdu",
+            },
+        )
+        assert prof.status_code == 200
+        assert prof.json()["default_summary_language"] == "Roman Urdu"
+
+        pw = client.post(
+            "/api/auth/change-password",
+            headers=headers_a,
+            json={"current_password": "Password123!", "new_password": "NewPassword456!"},
+        )
+        assert pw.status_code == 200
+
+        # 11. Delete project and verify cleanup
+        del_res = client.delete(f"/api/projects/{pid}", headers=headers_a)
+        assert del_res.status_code == 200
+        assert client.get(f"/api/projects/{pid}", headers=headers_a).status_code == 404
+
+
+def test_phase_a_security_media_tokens_upload_validation_and_rate_limits():
+    from app.config import Settings, get_settings
+    from app.rate_limit import reset_rate_limits
+
+    reset_rate_limits()
+
+    # 1. Production secret enforcement
+    orig_env = os.environ.get("ENVIRONMENT", "")
+    orig_jwt = os.environ.get("JWT_SECRET_KEY", "")
+    try:
+        os.environ["ENVIRONMENT"] = "production"
+        os.environ["JWT_SECRET_KEY"] = "bayaanai-local-dev-secret-change-before-production"
+        with pytest.raises(RuntimeError):
+            Settings().validate_runtime_security()
+
+        os.environ["JWT_SECRET_KEY"] = "short-secret"
+        with pytest.raises(RuntimeError):
+            Settings().validate_runtime_security()
+
+        os.environ["JWT_SECRET_KEY"] = "a-very-strong-random-production-secret-key-32plus-chars"
+        Settings().validate_runtime_security()
+    finally:
+        os.environ["ENVIRONMENT"] = orig_env
+        os.environ["JWT_SECRET_KEY"] = orig_jwt
+        get_settings.cache_clear()
+
+    with TestClient(app) as client:
+        u1 = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Sec Tester",
+                "email": "sec.tester@example.com",
+                "password": "Password123!",
+            },
+        )
+        assert u1.status_code == 201
+        session_jwt = u1.json()["access_token"]
+        headers = {"Authorization": f"Bearer {session_jwt}"}
+
+        # 2. Reject session JWT passed via ?token= query param on API endpoints
+        assert client.get(f"/api/auth/me?token={session_jwt}").status_code == 401
+        assert client.get(f"/api/projects?token={session_jwt}").status_code == 401
+
+        # 3. Reject disguised non-media file renamed to .mp3
+        disguised_html = client.post(
+            "/api/projects/upload",
+            headers=headers,
+            files={"file": ("fake_audio.mp3", b"<!doctype html><html><body>hi</body></html>", "audio/mpeg")},
+        )
+        assert disguised_html.status_code == 400
+
+        disguised_exe = client.post(
+            "/api/projects/upload",
+            headers=headers,
+            files={"file": ("fake_audio2.mp3", b"MZ\x90\x00\x03\x00\x00\x00", "audio/mpeg")},
+        )
+        assert disguised_exe.status_code == 400
+
+        # 4. Upload two valid WAVs and verify project-scoped media_token isolation
+        wav_bytes = _make_wav_bytes()
+        up1 = client.post(
+            "/api/projects/upload",
+            headers=headers,
+            files={"file": ("one.wav", wav_bytes, "audio/wav")},
+        )
+        up2 = client.post(
+            "/api/projects/upload",
+            headers=headers,
+            files={"file": ("two.wav", wav_bytes, "audio/wav")},
+        )
+        assert up1.status_code == 200 and up2.status_code == 200
+        pid1 = up1.json()["id"]
+        pid2 = up2.json()["id"]
+
+        detail1 = client.get(f"/api/projects/{pid1}", headers=headers).json()
+        media_tok1 = detail1["media_token"]
+        assert media_tok1
+
+        # Scoped media_token works on its own /media
+        assert client.get(f"/api/projects/{pid1}/media?media_token={media_tok1}").status_code == 200
+        # Scoped media_token is rejected on another project's /media
+        assert client.get(f"/api/projects/{pid2}/media?media_token={media_tok1}").status_code == 401
+        # Scoped media_token is rejected as Bearer token on regular API routes
+        assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {media_tok1}"}).status_code == 401
+
+        # 5. Async transcription fails fast with honest 503 when STT engine is not configured
+        orig_stt = os.environ.get("STT_PROVIDER", "")
+        orig_openai = os.environ.get("OPENAI_API_KEY", "")
+        try:
+            os.environ["STT_PROVIDER"] = "openai_whisper"
+            os.environ["OPENAI_API_KEY"] = ""
+            get_settings.cache_clear()
+            tr_fail = client.post(
+                f"/api/projects/{pid1}/transcribe?async_job=true",
+                headers=headers,
+            )
+            assert tr_fail.status_code == 503
+        finally:
+            os.environ["STT_PROVIDER"] = orig_stt
+            os.environ["OPENAI_API_KEY"] = orig_openai
+            get_settings.cache_clear()
+
+        # 6. Sliding-window rate limiting on login & support
+        reset_rate_limits()
+        orig_rl_auth = os.environ.get("RATE_LIMIT_AUTH_PER_MIN", "")
+        orig_rl_sup = os.environ.get("RATE_LIMIT_SUPPORT_PER_MIN", "")
+        try:
+            os.environ["RATE_LIMIT_AUTH_PER_MIN"] = "2"
+            os.environ["RATE_LIMIT_SUPPORT_PER_MIN"] = "2"
+            get_settings.cache_clear()
+
+            for _ in range(2):
+                r = client.post("/api/auth/login", json={"email": "sec.tester@example.com", "password": "wrong"})
+                assert r.status_code == 401
+            blocked_login = client.post(
+                "/api/auth/login",
+                json={"email": "sec.tester@example.com", "password": "wrong"},
+            )
+            assert blocked_login.status_code == 429
+            assert "Retry-After" in blocked_login.headers
+
+            for _ in range(2):
+                sr = client.post(
+                    "/api/support",
+                    json={
+                        "name": "Rate Test",
+                        "email": "rate@example.com",
+                        "subject": "Rate limit check",
+                        "category": "general",
+                        "message": "Testing sliding window rate limit on support.",
+                    },
+                )
+                assert sr.status_code == 201
+            blocked_sup = client.post(
+                "/api/support",
+                json={
+                    "name": "Rate Test",
+                    "email": "rate@example.com",
+                    "subject": "Rate limit check",
+                    "category": "general",
+                    "message": "Testing sliding window rate limit on support.",
+                },
+            )
+            assert blocked_sup.status_code == 429
+        finally:
+            os.environ["RATE_LIMIT_AUTH_PER_MIN"] = orig_rl_auth
+            os.environ["RATE_LIMIT_SUPPORT_PER_MIN"] = orig_rl_sup
+            get_settings.cache_clear()
+            reset_rate_limits()
+
+        # Cleanup projects
+        client.delete(f"/api/projects/{pid1}", headers=headers)
+        client.delete(f"/api/projects/{pid2}", headers=headers)
+
+
+def test_translation_groq_diagnostics_and_backup(monkeypatch, tmp_path):
+    from app.config import get_settings
+    from scripts.backup_db import backup_sqlite, restore_sqlite
+
+    with TestClient(app) as client:
+        # 1. System diagnostics includes Groq & production flags
+        st = client.get("/api/system/status")
+        assert st.status_code == 200
+        body = st.json()
+        assert "groq_whisper_configured" in body["stt"]
+        assert "groq_configured" in body["llm"]
+
+        # Signup test user & create project
+        u = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Translator Tester",
+                "email": "translator.tester@example.com",
+                "password": "Password123!",
+            },
+        )
+        assert u.status_code == 201
+        headers = {"Authorization": f"Bearer {u.json()['access_token']}"}
+        up = client.post(
+            "/api/projects/upload",
+            headers=headers,
+            files={"file": ("translate_sample.wav", _make_wav_bytes(), "audio/wav")},
+            data={"title": "Translation Sample", "source_type": "lecture", "language": "auto"},
+        )
+        assert up.status_code == 200
+        pid = up.json()["id"]
+
+        # 2. Empty transcript returns honest 400
+        empty_tr = client.post(
+            f"/api/projects/{pid}/transcript/translate",
+            headers=headers,
+            json={"target_language": "en"},
+        )
+        assert empty_tr.status_code == 400
+
+        # Save initial mixed Urdu-English multi-segment transcript for PDF regression check
+        save_res = client.patch(
+            f"/api/projects/{pid}/transcript",
+            headers=headers,
+            json={
+                "transcript": "[00:00.00] Speaker 1: السلام علیکم, everyone.\n[00:08.00] Speaker 1: Decision: deploy HTTPS.",
+                "segments": [
+                    {
+                        "segment_index": 0,
+                        "start_time": 0.0,
+                        "end_time": 8.0,
+                        "speaker": "Speaker 1",
+                        "language_label": "ur-en",
+                        "text": "السلام علیکم, everyone. آج کا lecture distributed systems پر ہے۔",
+                        "words": [],
+                    },
+                    {
+                        "segment_index": 1,
+                        "start_time": 8.0,
+                        "end_time": 12.0,
+                        "speaker": "Speaker 1",
+                        "language_label": "en",
+                        "text": "Decision: deploy PostgreSQL with Nginx HTTPS.",
+                        "words": [],
+                    },
+                ],
+            },
+        )
+        assert save_res.status_code == 200
+
+        # Multi-segment mixed Urdu-English PDF export must never fail with FPDFException
+        pdf_resp = client.get(f"/api/projects/{pid}/export.pdf", headers=headers)
+        assert pdf_resp.status_code == 200
+        assert pdf_resp.content.startswith(b"%PDF")
+
+        # 3. Groq STT without GROQ_API_KEY fails honestly with 503
+        orig_stt = os.environ.get("STT_PROVIDER", "")
+        orig_groq = os.environ.get("GROQ_API_KEY", "")
+        orig_llm = os.environ.get("LLM_PROVIDER", "")
+        try:
+            os.environ["STT_PROVIDER"] = "groq_whisper"
+            os.environ["GROQ_API_KEY"] = ""
+            os.environ["LLM_PROVIDER"] = "groq"
+            get_settings.cache_clear()
+
+            stt_fail = client.post(f"/api/projects/{pid}/transcribe?async_job=true", headers=headers)
+            assert stt_fail.status_code == 503
+
+            llm_fail = client.post(
+                f"/api/projects/{pid}/transcript/translate",
+                headers=headers,
+                json={"target_language": "en"},
+            )
+            assert llm_fail.status_code == 503
+            assert "GROQ_API_KEY" in llm_fail.json()["detail"]
+        finally:
+            os.environ["STT_PROVIDER"] = orig_stt
+            os.environ["GROQ_API_KEY"] = orig_groq
+            os.environ["LLM_PROVIDER"] = orig_llm
+            get_settings.cache_clear()
+
+        # 4. Translation endpoint preserves original_text and updates edited_text
+        async def _fake_translate(text: str, target_language: str, _settings):
+            return "[00:00.00] Speaker: Today's lecture is on distributed systems.", "groq", "llama-3.3-70b-versatile"
+
+        monkeypatch.setattr("app.routers.studio_router.translate_transcript", _fake_translate)
+        tr_ok = client.post(
+            f"/api/projects/{pid}/transcript/translate",
+            headers=headers,
+            json={"target_language": "en"},
+        )
+        assert tr_ok.status_code == 200
+        assert tr_ok.json()["target_language"] == "en"
+        assert tr_ok.json()["provider_used"] == "groq"
+
+        detail = client.get(f"/api/projects/{pid}", headers=headers)
+        assert detail.status_code == 200
+        assert "Today's lecture" in detail.json()["transcript"]
+
+        restored = client.post(f"/api/projects/{pid}/transcript/restore", headers=headers)
+        assert restored.status_code == 200
+        assert "السلام علیکم, everyone." in restored.json()["transcript"]
+
+        # 5. Online SQLite backup & restore roundtrip verification
+        backup_file = tmp_path / "bayaanai_backup.db"
+        created = backup_sqlite(TEST_DB, backup_file)
+        assert created.exists() and created.stat().st_size > 0
+        restored_copy = tmp_path / "restored.db"
+        restore_sqlite(created, restored_copy)
+        assert restored_copy.exists() and restored_copy.stat().st_size > 0
+
+        client.delete(f"/api/projects/{pid}", headers=headers)

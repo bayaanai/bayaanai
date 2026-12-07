@@ -1,0 +1,35 @@
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Databases & User Uploads (NEVER commit private records or recordings)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/uploads/
+backend/test_uploads/
+backend/backups/
+backend/test_bayaanai.db
+*.backup
+
+# Python / Virtual Environments
+backend/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Vite Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE & OS Artifacts
+.vscode/
+.DS_Store
+Thumbs.db
