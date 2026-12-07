@@ -33,10 +33,16 @@ def parse_supabase_uri(storage_path: str) -> tuple[str, str]:
 
 
 def _auth_headers(settings: Settings) -> dict[str, str]:
-    return {
-        "Authorization": f"Bearer {settings.supabase_service_role_key}",
-        "apikey": settings.supabase_service_role_key,
+    """Build backend-only headers supporting both new sb_secret_ keys and legacy JWT service_role keys."""
+    key = settings.supabase_secret_key
+    headers = {
+        "apikey": key,
+        # Non-browser User-Agent prevents Supabase's browser-key guard from rejecting sb_secret_ proxied streams
+        "User-Agent": "BayaanAI-Backend/2.1",
     }
+    if key and not key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 async def upload_to_supabase(
@@ -95,7 +101,7 @@ async def download_to_temp_file(
         return Path(storage_path), False
 
     bucket, key = parse_supabase_uri(storage_path)
-    url = f"{settings.supabase_url}/storage/v1/object/authenticated/{bucket}/{key}"
+    url = f"{settings.supabase_url}/storage/v1/object/{bucket}/{key}"
     temp_path = temp_dir / f"tmp_{Path(key).stem}{suffix}"
 
     try:
@@ -128,7 +134,7 @@ async def proxy_supabase_range_response(
 ) -> StreamingResponse:
     """Proxy Supabase Storage object with HTTP Range (206) support for WaveformPlayer."""
     bucket, key = parse_supabase_uri(storage_path)
-    url = f"{settings.supabase_url}/storage/v1/object/authenticated/{bucket}/{key}"
+    url = f"{settings.supabase_url}/storage/v1/object/{bucket}/{key}"
     req_headers = _auth_headers(settings)
     range_hdr = request.headers.get("range")
     if range_hdr:

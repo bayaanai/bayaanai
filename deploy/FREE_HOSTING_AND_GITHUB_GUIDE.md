@@ -60,14 +60,14 @@ Before giving final approval to trigger live deployment, create **4 free (no-car
    - Create project `bayaanai` -> copy pooled PostgreSQL connection string (`DATABASE_URL`, e.g., `postgresql://...?sslmode=require`).
 2. **Supabase** (https://supabase.com):
    - Create project `bayaanai` -> Storage -> create a **Private** bucket named `bayaanai-media`.
-   - From **Project Settings → API**, copy **Project URL** (`SUPABASE_URL`) and **`service_role` secret key** (`SUPABASE_SERVICE_ROLE_KEY`).
+   - From **Project Settings → API Keys**, copy **Project URL** (`SUPABASE_URL`) and the new **Secret Key** (`SUPABASE_SECRET_KEY`, starting with `sb_secret_...`; legacy `SUPABASE_SERVICE_ROLE_KEY` JWT keys are also backward-compatible).
 3. **Groq Cloud** (https://console.groq.com):
    - Generate an API key (`GROQ_API_KEY`).
 4. **Google AI Studio** (https://aistudio.google.com):
    - Generate a fallback free-tier Gemini API key (`GEMINI_API_KEY`).
 5. **Render** (https://render.com):
    - Sign in with GitHub -> **New + → Blueprint** (or Web Service) -> select `bayaanai/bayaanai` (uses [render.yaml](../../render.yaml)).
-   - Enter the 5 secret env vars (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) and set `FRONTEND_ORIGIN=https://bayaanai.github.io` -> deploy backend & note live HTTPS URL `https://<service>.onrender.com`.
+   - Enter the 5 secret env vars (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) and set `FRONTEND_ORIGIN=https://bayaanai.github.io` -> deploy backend & note live HTTPS URL `https://<service>.onrender.com`.
 6. **GitHub Repository Settings (`bayaanai/bayaanai`)**:
    - **Settings → Pages → Build and deployment → Source:** select **`GitHub Actions`**.
    - **Settings → Secrets and variables → Actions → Variables:** add:

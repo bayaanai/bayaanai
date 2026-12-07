@@ -54,9 +54,13 @@ class Settings:
         # Persistent cloud object storage (optional Supabase Storage; local disk fallback)
         self.storage_provider: str = os.getenv("STORAGE_PROVIDER", "auto").strip().lower()
         self.supabase_url: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-        self.supabase_service_role_key: str = os.getenv(
-            "SUPABASE_SERVICE_ROLE_KEY", ""
+        # Support new Supabase Secret Key (sb_secret_...) and legacy SUPABASE_SERVICE_ROLE_KEY
+        self.supabase_secret_key: str = (
+            os.getenv("SUPABASE_SECRET_KEY")
+            or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+            or ""
         ).strip()
+        self.supabase_service_role_key: str = self.supabase_secret_key
         self.supabase_storage_bucket: str = (
             os.getenv("SUPABASE_STORAGE_BUCKET") or "bayaanai-media"
         ).strip()
@@ -145,7 +149,7 @@ class Settings:
     def uses_supabase_storage(self) -> bool:
         if self.storage_provider == "local":
             return False
-        return bool(self.supabase_url and self.supabase_service_role_key)
+        return bool(self.supabase_url and self.supabase_secret_key)
 
     @property
     def has_strong_jwt_secret(self) -> bool:

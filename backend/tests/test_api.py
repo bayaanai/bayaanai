@@ -538,9 +538,11 @@ def test_translation_groq_diagnostics_and_backup(monkeypatch, tmp_path):
         client.delete(f"/api/projects/{pid}", headers=headers)
 
 
-def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
+def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch, tmp_path):
     from app.config import _resolve_database_url, get_settings
     from app.services import storage as storage_svc
+    import asyncio
+    from types import SimpleNamespace
 
     # 1. Neon / Heroku postgres:// URLs normalize to postgresql+psycopg:// cleanly
     orig_db_url = os.environ.get("DATABASE_URL", "")
@@ -552,7 +554,119 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
     finally:
         os.environ["DATABASE_URL"] = orig_db_url
 
-    # 2. Persistent Supabase Storage upload + Range media streaming + cleanup (mocked HTTP, zero live cloud calls)
+    # 1b. Auth header compatibility: sb_secret_ avoids Authorization Bearer JWT errors; legacy eyJ keeps Bearer
+    sb_settings = SimpleNamespace(supabase_secret_key="sb_secret_dummy_test_value_123")
+    sb_hdrs = storage_svc._auth_headers(sb_settings)
+    assert sb_hdrs["apikey"] == "sb_secret_dummy_test_value_123"
+    assert "Authorization" not in sb_hdrs
+    assert sb_hdrs["User-Agent"].startswith("BayaanAI-Backend")
+
+    legacy_settings = SimpleNamespace(supabase_secret_key="eyJ_legacy_jwt_test_value")
+    leg_hdrs = storage_svc._auth_headers(legacy_settings)
+    assert leg_hdrs["apikey"] == "eyJ_legacy_jwt_test_value"
+    assert leg_hdrs["Authorization"] == "Bearer eyJ_legacy_jwt_test_value"
+
+    # 1c. Verify direct storage.py upload/download/Range-proxy/delete private REST calls (mocked httpx)
+    recorded_calls = []
+
+    class _FakeResp:
+        def __init__(self, status_code=200, content=b"RIFF_AUDIO_BYTES", headers=None):
+            self.status_code = status_code
+            self._content = content
+            self.headers = headers or {"content-type": "audio/wav", "content-length": str(len(content))}
+            self.text = "ok"
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        async def aiter_bytes(self, chunk_size=65536):
+            yield self._content
+
+        async def aclose(self):
+            pass
+
+    class _FakeStreamCtx:
+        def __init__(self, resp):
+            self.resp = resp
+
+        async def __aenter__(self):
+            return self.resp
+
+        async def __aexit__(self, *_):
+            return False
+
+    class _FakeAsyncClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def aclose(self):
+            pass
+
+        async def post(self, url, headers=None, content=None):
+            recorded_calls.append(("POST", url, dict(headers or {}), len(content or b"")))
+            return _FakeResp(200)
+
+        def stream(self, method, url, headers=None):
+            recorded_calls.append((method, url, dict(headers or {}), None))
+            return _FakeStreamCtx(_FakeResp(200, b"DOWNLOADED_WAV_DATA"))
+
+        def build_request(self, method, url, headers=None):
+            return (method, url, dict(headers or {}))
+
+        async def send(self, req, stream=False):
+            method, url, hdrs = req
+            recorded_calls.append((f"SEND_{method}", url, hdrs, None))
+            return _FakeResp(
+                206,
+                b"RANGE",
+                {"content-type": "audio/wav", "content-length": "5", "content-range": "bytes 0-4/16"},
+            )
+
+        async def request(self, method, url, headers=None, json=None):
+            recorded_calls.append((method, url, dict(headers or {}), json))
+            return _FakeResp(200)
+
+    monkeypatch.setattr(storage_svc.httpx, "AsyncClient", _FakeAsyncClient)
+    mock_cfg = SimpleNamespace(
+        supabase_url="https://demo-proj.supabase.co",
+        supabase_secret_key="sb_secret_mock_unit_only",
+        supabase_storage_bucket="bayaanai-media",
+    )
+    sample_wav = tmp_path / "unit.wav"
+    sample_wav.write_bytes(_make_wav_bytes())
+
+    async def _run_storage_ops():
+        uri = await storage_svc.upload_to_supabase(sample_wav, "u1/test.wav", "audio/wav", mock_cfg)
+        assert uri == "supabase://bayaanai-media/u1/test.wav"
+        dl_path, should_del = await storage_svc.download_to_temp_file(uri, tmp_path, ".wav", mock_cfg)
+        assert should_del is True and dl_path.read_bytes() == b"DOWNLOADED_WAV_DATA"
+        fake_req = SimpleNamespace(headers={"range": "bytes=0-4"})
+        stream_resp = await storage_svc.proxy_supabase_range_response(fake_req, uri, "audio/wav", mock_cfg)
+        assert stream_resp.status_code == 206
+        assert stream_resp.headers["Content-Range"] == "bytes 0-4/16"
+        chunks = [c async for c in stream_resp.body_iterator]
+        assert b"".join(chunks) == b"RANGE"
+        await storage_svc.delete_stored_media(uri, mock_cfg)
+
+    asyncio.run(_run_storage_ops())
+    assert recorded_calls[0][1] == "https://demo-proj.supabase.co/storage/v1/object/bayaanai-media/u1/test.wav"
+    assert recorded_calls[1][1] == "https://demo-proj.supabase.co/storage/v1/object/bayaanai-media/u1/test.wav"
+    assert recorded_calls[2][1] == "https://demo-proj.supabase.co/storage/v1/object/bayaanai-media/u1/test.wav"
+    assert recorded_calls[2][2]["Range"] == "bytes=0-4"
+    assert recorded_calls[3][0] == "DELETE"
+    assert recorded_calls[3][3] == {"prefixes": ["u1/test.wav"]}
+    for _, _, hdrs, _ in recorded_calls:
+        assert "Authorization" not in hdrs
+        assert hdrs["apikey"] == "sb_secret_mock_unit_only"
+
+    # 2. Persistent Supabase Storage API route flow using SUPABASE_SECRET_KEY (sb_secret_...)
     async def _fake_upload(local_path, object_key, mime_type, settings):
         assert local_path.exists()
         assert object_key.endswith(".wav")
@@ -575,11 +689,13 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
     monkeypatch.setattr("app.routers.auth_router.delete_stored_media", _fake_delete)
 
     orig_supa_url = os.environ.get("SUPABASE_URL", "")
+    orig_supa_secret = os.environ.get("SUPABASE_SECRET_KEY", "")
     orig_supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
     orig_sp = os.environ.get("STORAGE_PROVIDER", "")
     try:
         os.environ["SUPABASE_URL"] = "https://demo-proj.supabase.co"
-        os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-test-key"
+        os.environ["SUPABASE_SECRET_KEY"] = "sb_secret_test_only_never_exposed"
+        os.environ["SUPABASE_SERVICE_ROLE_KEY"] = ""
         os.environ["STORAGE_PROVIDER"] = "supabase"
         get_settings.cache_clear()
 
@@ -588,6 +704,7 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
             assert st.status_code == 200
             assert st.json()["supabase_storage_configured"] is True
             assert st.json()["max_upload_mb"] <= 50
+            assert "sb_secret_" not in st.text
 
             u = client.post(
                 "/api/auth/signup",
@@ -614,6 +731,7 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
             assert stored_local == []
 
             detail = client.get(f"/api/projects/{pid}", headers=headers).json()
+            assert "sb_secret_" not in str(detail)
             media_tok = detail["media_token"]
             stream = client.get(f"/api/projects/{pid}/media?media_token={media_tok}")
             assert stream.status_code == 206
@@ -624,6 +742,7 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
             assert any(pid in x and x.startswith("supabase://") for x in deleted_refs)
     finally:
         os.environ["SUPABASE_URL"] = orig_supa_url
+        os.environ["SUPABASE_SECRET_KEY"] = orig_supa_secret
         os.environ["SUPABASE_SERVICE_ROLE_KEY"] = orig_supa_key
         os.environ["STORAGE_PROVIDER"] = orig_sp
         get_settings.cache_clear()
