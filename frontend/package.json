@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/migrate-neon.mjs --optional && vite build",
+    "db:migrate": "node scripts/migrate-neon.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -p functions/tsconfig.json --noEmit",
     "test:functions": "vitest run"
@@ -22,9 +23,12 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/bcryptjs": "^2.4.6",
     "@vitejs/plugin-react": "^4.3.4",
+    "bcryptjs": "^3.0.3",
     "typescript": "^7.0.2",
     "vite": "^6.0.3",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
   }
 }

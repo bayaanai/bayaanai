@@ -1,0 +1,37 @@
+name: Neon PostgreSQL Schema Migration & Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "backend/alembic/**"
+      - "frontend/scripts/migrate-neon.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  migrate-neon:
+    if: ${{ vars.ENABLE_NEON_MIGRATE_WORKFLOW == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Apply idempotent Neon PostgreSQL schema & verify pgcrypto
+        working-directory: frontend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run db:migrate -- --optional

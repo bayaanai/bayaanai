@@ -1,7 +1,9 @@
+import type { SqlClient } from "./db";
 import type { CloudflareEnv, JwtPayload } from "./types";
 
-const PBKDF2_ITERATIONS = 100_000; // Cloudflare workerd WebCrypto max hardware-backed iteration ceiling
+const PBKDF2_ITERATIONS = 100_000; // Cloudflare workerd WebCrypto max iteration ceiling (OWASP recommends >=600k; hence production uses Neon pgcrypto bcrypt-12)
 const DEV_FALLBACK_JWT_SECRET = "bayaanai-local-dev-secret-change-before-production";
+export const BCRYPT_MAX_BYTES = 72;
 
 export class HttpError extends Error {
   status: number;
@@ -65,27 +67,40 @@ export function hasStrongJwtSecret(env: CloudflareEnv): boolean {
   );
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const enc = new TextEncoder();
-  const salt = new Uint8Array(16);
-  crypto.getRandomValues(salt);
-  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const derived = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
-    keyMaterial,
-    256
-  );
-  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(new Uint8Array(derived))}`;
+export function validateBcryptPasswordBytes(password: string): void {
+  const bytes = new TextEncoder().encode(password).length;
+  if (bytes > BCRYPT_MAX_BYTES) {
+    throw new HttpError(422, `Password must not exceed ${BCRYPT_MAX_BYTES} UTF-8 bytes.`);
+  }
 }
 
-export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
-  if (!storedHash) return false;
-  if (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$")) {
-    throw new HttpError(
-      409,
-      "This account was created on the local Python server using bcrypt, which exceeds Cloudflare Workers Free 10 ms CPU limit. Sign up with a new cloud account or update your password from local FastAPI."
-    );
+/**
+ * Hashes new passwords using full bcrypt cost-12 (`$2a$12$`) inside Neon pgcrypto.
+ * Avoids weakening security below OWASP PBKDF2 (>=600k) and avoids Cloudflare Free 10 ms CPU exhaustion.
+ */
+export async function hashPasswordWithNeon(sql: SqlClient, password: string): Promise<string> {
+  validateBcryptPasswordBytes(password);
+  const runHash = async () => {
+    const rows = (await sql`SELECT crypt(${password}, gen_salt('bf', 12)) AS hash`) as Array<{ hash?: string }>;
+    return rows[0]?.hash || "";
+  };
+  let hash = "";
+  try {
+    hash = await runHash();
+  } catch {
+    await sql`CREATE EXTENSION IF NOT EXISTS pgcrypto`;
+    hash = await runHash();
   }
+  if (!hash.startsWith("$2a$") && !hash.startsWith("$2b$") && !hash.startsWith("$2y$")) {
+    throw new HttpError(503, "Database password hashing extension (pgcrypto) is unavailable.");
+  }
+  return hash;
+}
+
+/**
+ * Verifies legacy WebCrypto PBKDF2-SHA256 hashes (capped at Cloudflare workerd 100k limit).
+ */
+export async function verifyPbkdf2Sha256(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
   const iterations = Number(parts[1]);
@@ -104,6 +119,55 @@ export async function verifyPassword(password: string, storedHash: string): Prom
     )
   );
   return timingSafeEqual(derived, expected);
+}
+
+/**
+ * Verifies both existing Python bcrypt (`$2b$`, `$2a$`, `$2y$`) via Neon pgcrypto
+ * (without mutating stored password hashes or locking out existing users)
+ * and legacy `pbkdf2_sha256$` hashes.
+ */
+export async function verifyPasswordWithNeon(sql: SqlClient, password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$")) {
+    const pgHash = storedHash.startsWith("$2a$") ? storedHash : `$2a$${storedHash.slice(4)}`;
+    const runVerify = async () => {
+      const rows = (await sql`SELECT (crypt(${password}, ${pgHash}) = ${pgHash}) AS ok`) as Array<{
+        ok?: boolean | null;
+      }>;
+      return Boolean(rows[0]?.ok);
+    };
+    try {
+      return await runVerify();
+    } catch {
+      await sql`CREATE EXTENSION IF NOT EXISTS pgcrypto`;
+      return await runVerify();
+    }
+  }
+  if (storedHash.startsWith("pbkdf2_sha256$")) {
+    return verifyPbkdf2Sha256(password, storedHash);
+  }
+  return false;
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const enc = new TextEncoder();
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${toBase64Url(salt)}$${toBase64Url(new Uint8Array(derived))}`;
+}
+
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.startsWith("pbkdf2_sha256$")) {
+    return verifyPbkdf2Sha256(password, storedHash);
+  }
+  return false;
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {

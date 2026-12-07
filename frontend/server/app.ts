@@ -10,14 +10,15 @@ import {
 import {
   createAccessToken,
   createMediaToken,
-  hashPassword,
+  hashPasswordWithNeon,
   hasStrongJwtSecret,
   HttpError,
   verifyJwt,
-  verifyPassword,
+  verifyPasswordWithNeon,
 } from "./auth";
 import {
   enforcePersistentRateLimit,
+  ensureNeonSchema,
   getSql,
   safeJsonList,
   safeSegmentsJson,
@@ -230,10 +231,13 @@ export function createApiApp() {
     const geminiConfigured = Boolean((c.env.GEMINI_API_KEY || "").trim());
     const supaReady = usesSupabaseStorage(c.env);
     let dbOk = false;
+    let schemaReady = false;
     try {
       const sql = getSql(c.env);
       await sql`SELECT 1`;
       dbOk = true;
+      await ensureNeonSchema(sql, c.env.DATABASE_URL);
+      schemaReady = true;
     } catch {
       dbOk = false;
     }
@@ -245,6 +249,8 @@ export function createApiApp() {
       production_secret_ok: hasStrongJwtSecret(c.env),
       database_engine: "PostgreSQL (Neon HTTP)",
       database_reachable: dbOk,
+      database_schema_ready: schemaReady,
+      auth_hashing: "bcrypt-12 (Neon pgcrypto) + legacy pbkdf2_sha256",
       storage_backend: supaReady ? "Supabase Storage (Persistent)" : "Not Configured",
       supabase_storage_configured: supaReady,
       direct_upload_supported: supaReady,
@@ -279,6 +285,7 @@ export function createApiApp() {
 
   app.post("/support", async (c) => {
     const sql = getSql(c.env);
+    await ensureNeonSchema(sql, c.env.DATABASE_URL);
     await enforcePersistentRateLimit(
       sql,
       "support",
@@ -314,6 +321,7 @@ export function createApiApp() {
   // --- Auth & Account ---
   app.post("/auth/signup", async (c) => {
     const sql = getSql(c.env);
+    await ensureNeonSchema(sql, c.env.DATABASE_URL);
     await enforcePersistentRateLimit(sql, "auth", getClientIp(c), Number(c.env.RATE_LIMIT_AUTH_PER_MIN || "20"));
     const body = (await c.req.json().catch(() => null)) as Record<string, string> | null;
     const fullName = (body?.full_name || "").trim();
@@ -326,7 +334,7 @@ export function createApiApp() {
     if (existing.length) throw new HttpError(409, "An account with this email already exists.");
 
     const uid = crypto.randomUUID();
-    const pwdHash = await hashPassword(password);
+    const pwdHash = await hashPasswordWithNeon(sql, password);
     const now = new Date().toISOString();
     const inserted = (await sql`
       INSERT INTO users (id, full_name, email, password_hash, role, default_transcription_language, default_summary_language, created_at, updated_at)
@@ -343,6 +351,7 @@ export function createApiApp() {
 
   app.post("/auth/login", async (c) => {
     const sql = getSql(c.env);
+    await ensureNeonSchema(sql, c.env.DATABASE_URL);
     await enforcePersistentRateLimit(sql, "auth", getClientIp(c), Number(c.env.RATE_LIMIT_AUTH_PER_MIN || "20"));
     const body = (await c.req.json().catch(() => null)) as Record<string, string> | null;
     const email = (body?.email || "").trim().toLowerCase();
@@ -350,7 +359,7 @@ export function createApiApp() {
     if (!email || !password) throw new HttpError(401, "Invalid email or password.");
 
     const rows = (await sql`SELECT * FROM users WHERE email = ${email} LIMIT 1`) as UserRecord[];
-    if (!rows.length || !(await verifyPassword(password, rows[0].password_hash))) {
+    if (!rows.length || !(await verifyPasswordWithNeon(sql, password, rows[0].password_hash))) {
       throw new HttpError(401, "Invalid email or password.");
     }
     const token = await createAccessToken(rows[0].id, rows[0].email, c.env);
@@ -397,10 +406,10 @@ export function createApiApp() {
     if (newPassword.length < 8 || newPassword.length > 128) {
       throw new HttpError(422, "New password must be 8-128 characters.");
     }
-    if (!(await verifyPassword(currentPassword, user.password_hash))) {
+    if (!(await verifyPasswordWithNeon(sql, currentPassword, user.password_hash))) {
       throw new HttpError(400, "Current password is incorrect.");
     }
-    const newHash = await hashPassword(newPassword);
+    const newHash = await hashPasswordWithNeon(sql, newPassword);
     const now = new Date().toISOString();
     await sql`UPDATE users SET password_hash = ${newHash}, updated_at = ${now}::timestamptz WHERE id = ${user.id}`;
     await sql`

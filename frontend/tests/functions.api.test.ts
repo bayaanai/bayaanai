@@ -1,6 +1,7 @@
+import bcrypt from "bcryptjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../server/app";
-import { hashPassword, verifyPassword } from "../server/auth";
+import { hashPassword, hashPasswordWithNeon, verifyPassword, verifyPasswordWithNeon } from "../server/auth";
 import type { CloudflareEnv } from "../server/types";
 
 // Mock @neondatabase/serverless with an in-memory relational SQL harness matching Postgres queries
@@ -25,6 +26,25 @@ vi.mock("@neondatabase/serverless", () => {
         const q = strings.join("?").replace(/\s+/g, " ").trim();
 
         if (q === "SELECT 1") return [{ "?column?": 1 }];
+        if (
+          q.startsWith("CREATE EXTENSION") ||
+          q.startsWith("CREATE TABLE IF NOT EXISTS") ||
+          q.startsWith("CREATE INDEX IF NOT EXISTS") ||
+          q.startsWith("CREATE UNIQUE INDEX IF NOT EXISTS") ||
+          q.startsWith("INSERT INTO alembic_version")
+        ) {
+          return [];
+        }
+
+        // Simulate Neon pgcrypto bcrypt cost-12 hashing and verification
+        if (q.startsWith("SELECT crypt(?, gen_salt('bf', 12)) AS hash")) {
+          const hashed = bcrypt.hashSync(String(values[0]), 12);
+          return [{ hash: hashed.startsWith("$2b$") ? `$2a$${hashed.slice(4)}` : hashed }];
+        }
+        if (q.startsWith("SELECT (crypt(?, ?) = ?) AS ok")) {
+          const [pw, h1] = values;
+          return [{ ok: bcrypt.compareSync(String(pw), String(h1)) }];
+        }
 
         // Persistent rate limiter
         if (q.startsWith("INSERT INTO rate_limits")) {
@@ -396,10 +416,47 @@ describe("BayaanAI Cloudflare Pages Functions API", () => {
     expect(pwdHash.startsWith("pbkdf2_sha256$100000$")).toBe(true);
     expect(await verifyPassword("Password123!", pwdHash)).toBe(true);
     expect(await verifyPassword("WrongPassword", pwdHash)).toBe(false);
-    await expect(verifyPassword("any", "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234")).rejects.toMatchObject({
-      status: 409,
+
+    // Existing Python FastAPI $2b$12$ user must log in cleanly without hash mutation
+    const legacyBcryptHash = bcrypt.hashSync("LegacyPyPass!2026", 12);
+    expect(legacyBcryptHash.startsWith("$2b$12$")).toBe(true);
+    const createdAt = new Date().toISOString();
+    mockTables.users.set("legacy-py-user", {
+      id: "legacy-py-user",
+      full_name: "Legacy Python User",
+      email: "legacy@bayaanai.test",
+      password_hash: legacyBcryptHash,
+      role: "user",
+      default_transcription_language: "auto",
+      default_summary_language: "English",
+      created_at: createdAt,
+      updated_at: createdAt,
     });
-  });
+    const legacyLoginOk = await app.request(
+      "/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "legacy@bayaanai.test", password: "LegacyPyPass!2026" }),
+      },
+      baseEnv
+    );
+    expect(legacyLoginOk.status).toBe(200);
+    expect(mockTables.users.get("legacy-py-user").password_hash).toBe(legacyBcryptHash);
+
+    const legacyLoginBad = await app.request(
+      "/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "legacy@bayaanai.test", password: "WrongLegacyPassword" }),
+      },
+      baseEnv
+    );
+    expect(legacyLoginBad.status).toBe(401);
+    expect(await verifyPasswordWithNeon((() => null) as any, "Password123!", pwdHash)).toBe(true);
+    void hashPasswordWithNeon;
+  }, 45_000);
 
   it("runs complete auth, user isolation, signed upload, Range streaming, Groq STT, Gemini header fallback, summary & exports", async () => {
     const fetchCalls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
@@ -683,5 +740,19 @@ describe("BayaanAI Cloudflare Pages Functions API", () => {
     expect(fetchCalls.some((c) => c.method === "DELETE" && c.url.includes("/storage/v1/object/bayaanai-media"))).toBe(
       true
     );
-  });
+
+    // 11. Verify stored passwords use full bcrypt cost-12 ($2a$12$) and >72 byte password is cleanly rejected (422)
+    const firstUser = mockTables.users.values().next().value;
+    expect(firstUser.password_hash.startsWith("$2a$12$")).toBe(true);
+    const over72 = await app.request(
+      "/api/auth/signup",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ full_name: "Over Limit", email: "over72@test.com", password: "P".repeat(73) }),
+      },
+      baseEnv
+    );
+    expect(over72.status).toBe(422);
+  }, 45_000);
 });

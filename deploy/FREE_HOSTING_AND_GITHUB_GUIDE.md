@@ -22,7 +22,7 @@
 
 | Service | Verified Free Quotas | Card Required | Key Limitations / Caveats |
 | :--- | :--- | :--- | :--- |
-| **Cloudflare Pages & Pages Functions** | Unlimited static bandwidth; `500` builds/mo; `100,000` API req/day; **`10 ms` CPU time/invocation** (`fetch()` wait doesn't count); `128 MB` RAM; `50` subrequests/req | **No** | PBKDF2 capped at `100,000` iterations (`workerd`); no OS `ffmpeg`/`ffprobe` binaries; local legacy `$2b$` bcrypt hashes cannot verify under 10 ms CPU. |
+| **Cloudflare Pages & Pages Functions** | Unlimited static bandwidth; `500` builds/mo; `100,000` API req/day; **`10 ms` CPU time/invocation** (`fetch()` wait doesn't count); `128 MB` RAM; `50` subrequests/req | **No** | No OS `ffmpeg`/`ffprobe` binaries; WebCrypto PBKDF2 capped at `100,000` iterations. BayaanAI delegates full cost-12 bcrypt (`$2a$/$2b$/$2y$`) to Neon `pgcrypto` (`< 1 ms` Worker CPU, preserving existing Python user hashes without lockout). |
 | **Neon Free Postgres (`neondb`)** | `1 GB` storage/project; `100 CU-hours/mo` | **No** | Auto-suspends compute after `5 min` idle (`~100–500 ms` auto-wake). |
 | **Supabase Free Storage (`bayaanai-media`)** | `1 GB` private object storage; `50 MB` max file | **No** | **Pauses entire project after `7 days` of zero activity** (data preserved; manual resume). |
 | **Groq Free Tier** | Whisper: `20 RPM`, `2,000 RPD`, `7,200` audio sec/hr (~2 hrs/hr), `28,800` sec/day (~8 hrs/day), **`25 MB` max upload**; `openai/gpt-oss-120b`: `30 RPM`, `1,000 RPD`, `8,000 TPM`, `200,000 TPD` | **No** | Files `> 25 MB` cannot be transcribed on serverless cloud without FFmpeg compression. Returns `HTTP 429` on exhaustion. |
@@ -49,3 +49,6 @@
    - `FRONTEND_ORIGIN` — `https://<your-project>.pages.dev`
    - `ENVIRONMENT` = `production`
    - *(Keep `VITE_API_BASE` unset / empty so frontend calls same-origin `/api/*` directly.)*
+4. **Automated Neon Migration (Zero Manual SQL Needed):**
+   - `npm run build` automatically executes [migrate-neon.mjs](../../frontend/scripts/migrate-neon.mjs) (`--optional`) whenever `DATABASE_URL` is configured in Cloudflare Pages build variables, and Cloudflare Pages Functions also runs idempotent `ensureNeonSchema` (`pgcrypto` + all 11 tables) on cold start.
+   - An optional GitHub Actions workflow ([neon-migrate.yml](../../.github/workflows/neon-migrate.yml)) is also provided (`workflow_dispatch` with repository secret `DATABASE_URL`).
