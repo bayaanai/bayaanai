@@ -60,7 +60,9 @@ async def system_status():
         "environment": settings.environment,
         "production_secret_ok": settings.has_strong_jwt_secret,
         "database_engine": "SQLite" if settings.is_sqlite else "PostgreSQL",
-        "max_upload_mb": settings.max_upload_mb,
+        "storage_backend": "Supabase Storage (Persistent)" if settings.uses_supabase_storage else "Local Disk",
+        "supabase_storage_configured": settings.uses_supabase_storage,
+        "max_upload_mb": min(settings.max_upload_mb, 50) if settings.uses_supabase_storage else settings.max_upload_mb,
         "ffmpeg_available": ff_ok,
         "ffprobe_available": ffp_ok,
         "stt": {

@@ -1,58 +1,84 @@
-# BayaanAI — Public GitHub, Card-Free Cloud Hosting & Architecture Guide
+# BayaanAI — Card-Free Public Cloud Deployment Research & Setup Guide
 
-## 1. Important Architecture Clarification (GitHub Pages)
-- **GitHub Pages** (`https://<username>.github.io/<repo>/`) is **static-only** hosting (HTML, CSS, JS).
-- **GitHub Pages CANNOT run Python FastAPI, SQLite/PostgreSQL, FFmpeg, `faster-whisper`, or Ollama.**
-- Therefore, public deployment uses a split architecture (all HTTPS):
-  1. **Frontend (Static SPA)**: GitHub Pages via [.github/workflows/deploy-pages.yml](../../.github/workflows/deploy-pages.yml) with repository variable `VITE_API_BASE` pointing to your HTTPS backend URL.
-  2. **Backend (FastAPI + FFmpeg)**: Containerized via [backend/Dockerfile](../../backend/Dockerfile) on a card-free PaaS (**Render Free Web Service**, **Koyeb Free**, or **Hugging Face Spaces Docker**).
-  3. **Database**: Managed **Neon Free PostgreSQL** or **Supabase Free PostgreSQL**.
-  4. **Cloud AI (No Local GPU Needed)**: **Groq Free Tier** (`whisper-large-v3-turbo` STT + Llama/LLM summarization) or **Google AI Studio Gemini Free Tier**.
+> **Constraint Verified:** Every platform in the **Recommended Stack** below requires **$0/month**, **zero credit/debit card**, and **zero automatic billing**, while allowing public visitors to transcribe, translate, summarize, play audio, and export without supplying their own API keys.
 
 ---
 
-## 2. Strictly Card-Free Hosting & AI Stack (\$0/Month, No Payment Card)
+## 1. Service Research & Comparison (No-Credit-Card Verification)
 
-| Layer | Recommended Card-Free Option | Verified Limits & Behavior | Honest Caveats |
+### A. Frontend Static Hosting (`$0/mo`, HTTPS)
+| Option | Payment Card Required | Key Limits | Verdict for BayaanAI |
 | :--- | :--- | :--- | :--- |
-| **Frontend** | **GitHub Pages** | Free HTTPS static hosting + CI/CD via Actions | Public repo required on free GitHub plan; frontend bundle contains **zero** secrets. |
-| **Backend API** | **Render Free Web Service** (or **Koyeb Free** / **HF Spaces Docker**) | **\$0/mo, no credit card** for standard free web service (`512 MB RAM` on Render, `512 MB` Nano on Koyeb, `16 GB RAM` shared CPU on HF Docker Space) | **1. Sleep / Cold Starts:** Render sleeps after 15 min idle (30–50s wake delay).<br>**2. Ephemeral Upload Disk:** Local `uploads/` files reset on sleep/redeploy (metadata & transcripts stay safe in Postgres).<br>**3. RAM Limit (512 MB):** Do NOT load local `faster-whisper` or Ollama inside 512 MB containers—use Groq / Gemini free-tier APIs instead (`STT_PROVIDER=groq_whisper`, `LLM_PROVIDER=groq` or `gemini`). |
-| **PostgreSQL** | **Neon Free Tier** (or **Supabase Free**) | **\$0/mo, no card**, ~`0.5 GB` Postgres storage, TLS required | Neon auto-suspends compute after ~5 min idle (~1–2s wake query); Supabase pauses free projects after 7 days zero traffic. Avoid Render Free Postgres because Render expires free Postgres databases after 30 days. |
-| **AI Speech-to-Text** | **Groq Free Tier (`whisper-large-v3-turbo`)** | **\$0/mo, no card** (~20 RPM, 2,000 RPD, ~2 hrs audio/hr, 8 hrs/day, **25 MB max file upload**) | Rate limits return `HTTP 429`; files > 25 MB require smaller audio bitrate (`mp3`/`m4a` recommended) or local/VPS Whisper. |
-| **AI Summarizer / Translation** | **Groq Free Tier** + **Google AI Studio Gemini Free Tier** | **\$0/mo, no card** | Strict per-minute / per-day RPM & token quotas (`HTTP 429` when exceeded). |
+| **GitHub Pages** | **No** (public repo) | 1 GB site limit, 100 GB/mo soft bandwidth, HTTPS included | **RECOMMENDED** — Already configured cleanly in [.github/workflows/deploy-pages.yml](../../.github/workflows/deploy-pages.yml). |
+| **Cloudflare Pages** | **No** | Unlimited bandwidth for static sites, 500 builds/mo | Alternative fallback if custom root path without `/bayaanai/` is wanted. |
 
-> **Why Oracle Cloud & AWS Free Tier are NOT in the Card-Free Stack:** Both Oracle Cloud Always Free (`A1.Flex` 24 GB ARM) and AWS Free Tier require credit/debit card verification at signup and are excluded whenever card-free-only hosting is required.
+### B. FastAPI Backend + FFmpeg Container Host (`$0/mo`, HTTPS)
+| Option | Payment Card Required | Compute / RAM / Bandwidth / Sleep | Verdict for BayaanAI |
+| :--- | :--- | :--- | :--- |
+| **Render Free Web Service** | **No** | `512 MB RAM`, `0.1` shared vCPU, `750` instance hrs/mo, **`5 GB/mo` outbound bandwidth**, sleeps after **`15 min` idle** (`30–60s` cold start), **ephemeral disk** | **RECOMMENDED** — Card-free, supports our slim [Dockerfile](../../backend/Dockerfile) + FFmpeg (`requirements-cloud.txt`), pauses cleanly at bandwidth limit with zero bill. |
+| **Koyeb Free** | **YES** (`$29` pre-auth hold) | `512 MB RAM`, 1 hr sleep | Excluded (requires payment card verification). |
+| **Hugging Face Docker Spaces** | **PRO ($9/mo)** | Standard CPU Docker/Gradio Spaces now require PRO plan | Excluded (no longer free for arbitrary FastAPI Docker containers). |
+| **Oracle Cloud Always Free / AWS Free Tier** | **YES** | Card verification mandatory at signup | Excluded whenever strict card-free setup is required. |
+
+### C. Managed PostgreSQL Database (`$0/mo`, Persistent Metadata, Users, Transcripts & Summaries)
+| Option | Payment Card Required | Storage / Compute / Sleep | Verdict for BayaanAI |
+| :--- | :--- | :--- | :--- |
+| **Neon Free Tier** | **No** | **`1 GB` storage/project**, **`100 CU-hours/mo`** (~400 hrs @ 0.25 CU), auto-scales to zero after **`5 min` idle** (~100–500 ms wake) | **RECOMMENDED** — Auto-wakes transparently on SQL queries without 7-day permanent pause. |
+| **Supabase Postgres Free** | **No** | `500 MB` DB storage, pauses entire project after 7 days of zero activity | Great if unified with Supabase Storage, or keep DB on Neon + media on Supabase. |
+| **Render Free Postgres** | **No** | Expires & deletes database after `30 days` | Excluded for persistent production data. |
+
+### D. Persistent Audio / Video Storage (`$0/mo` — Solves Ephemeral Render Disk)
+| Option | Payment Card Required | Free Storage & File Size Limits | Verdict for BayaanAI |
+| :--- | :--- | :--- | :--- |
+| **Supabase Storage Free** | **No** | **`1 GB` object storage**, **`50 MB` max single file upload**, HTTP `Range` (`206`) supported via backend proxy | **RECOMMENDED** — Keeps uploaded audio/video files persistent across Render sleeps/redeploys. *(7-day inactivity pause warning: ping or open dashboard weekly if idle.)* |
+| **Appwrite Cloud Free** | **No** | `2 GB` storage, `5 GB` bandwidth | Viable alternative, requires extra SDK. |
+| **Cloudinary Free** | **No** | `25 credits/mo` shared across storage/bandwidth/transformations | Video/audio bandwidth consumes credits quickly. |
+| **Backblaze B2 Free** | Mixed | `10 GB` free storage, but card required to enable public delivery/abuse verification | Private S3 works, UX less uniform than Supabase REST. |
+| **Cloudflare R2** | **YES** | `10 GB` free storage, card required at signup | Excluded (card required). |
+
+### E. Cloud AI Without Visitor API Keys (`$0/mo`, Server-Side Env Vars Only)
+| Layer | Provider (Card-Free) | Free-Tier Limits & Quotas | Behavior on Limit / Notes |
+| :--- | :--- | :--- | :--- |
+| **Speech-to-Text (`STT_PROVIDER=groq_whisper`)** | **Groq Cloud API** (`whisper-large-v3-turbo`) | **No card**, ~`20 RPM`, `2,000 RPD`, ~`2 hrs` audio/hr, ~`8 hrs` audio/day, **`25 MB` max upload per request** | Files between `24 MB` and `50 MB` are automatically downsampled to `48 kbps` mono MP3 via FFmpeg before upload (`extract_compact_mp3_for_stt`); rate limits return an honest `HTTP 429`. |
+| **Summarizer, Roman Urdu & Translation (`LLM_PROVIDER=auto`)** | **Groq API** (`llama-3.3-70b-versatile`) + **Google AI Studio Gemini** (`gemini-2.5-flash`) | **No card**, Groq ~`30 RPM` / `1,000–14,400 RPD` (model-dependent); Gemini free-tier RPM/RPD per project | Automatic fallback (`groq` -> `gemini`); returns honest `HTTP 503`/`429` when quotas are exhausted. |
 
 ---
 
-## 3. Pre-Push Public GitHub Safety Checklist
-Before pushing this repository to public GitHub:
-1. Confirm `.gitignore` excludes `.env`, `.env.*` (except `.env.example`), `*.db`, `*.sqlite*`, `backend/uploads/`, `backend/backups/`, `backend/.venv/`, `frontend/node_modules/`, `frontend/dist/`, and `*.pem`/`*.key`.
-2. Run `git status` and inspect every file to ensure **no real passwords, JWT secrets, API keys, `bayaanai.db`, or uploaded audio/video files** are tracked.
-3. Verify `backend/.env.example` holds placeholder text only (`replace_with_...`).
-4. Set GitHub Pages Actions variable `VITE_API_BASE` cleanly after deploying the backend HTTPS URL, and set `CORS_ORIGINS` on the backend to include `https://<username>.github.io`.
+## 2. Exact Limits & Concurrency Disclosure (Before Deploying)
+1. **Sleep & Cold Start:** Render Free sleeps after `15 min` idle (`30–60s` first request wake). Neon Postgres scales to zero after `5 min` idle (`<1s` wake). Supabase Free pauses if the entire project has **0 activity for 7 consecutive days**.
+2. **Upload Ceiling:** Cloud mode enforces `MAX_UPLOAD_MB=50` (Supabase Free single-file cap); files `>24 MB` are automatically audio-compressed via FFmpeg to fit Groq Whisper's `25 MB` API limit.
+3. **Bandwidth Ceiling:** Render Free includes **`5 GB/month`** outbound transfer (and automatically suspends until next month rather than charging you if hit).
+4. **Concurrency:** Render Free runs `--workers 1` on `512 MB RAM` (`0.1 vCPU`). Because transcription + AI inference call external Groq/Gemini APIs (NOT local Whisper/Ollama), RAM stays low (~`100–150 MB`), supporting several concurrent light web requests and ~`1–3` concurrent FFmpeg/transcription jobs safely without OOM.
 
 ---
 
-## 4. Database Backup & Recovery Commands
-BayaanAI includes [backend/scripts/backup_db.py](../../backend/scripts/backup_db.py):
+## 3. Pre-Deployment Setup Checklist (What You Connect Once)
 
+Before giving final approval to trigger live deployment, create **4 free (no-card) accounts** and collect these **6 values** (keep them private — never commit them to GitHub):
+
+1. **Neon PostgreSQL** (https://neon.tech):
+   - Create project `bayaanai` -> copy pooled PostgreSQL connection string (`DATABASE_URL`, e.g., `postgresql://...?sslmode=require`).
+2. **Supabase** (https://supabase.com):
+   - Create project `bayaanai` -> Storage -> create a **Private** bucket named `bayaanai-media`.
+   - From **Project Settings → API**, copy **Project URL** (`SUPABASE_URL`) and **`service_role` secret key** (`SUPABASE_SERVICE_ROLE_KEY`).
+3. **Groq Cloud** (https://console.groq.com):
+   - Generate an API key (`GROQ_API_KEY`).
+4. **Google AI Studio** (https://aistudio.google.com):
+   - Generate a fallback free-tier Gemini API key (`GEMINI_API_KEY`).
+5. **Render** (https://render.com):
+   - Sign in with GitHub -> **New + → Blueprint** (or Web Service) -> select `bayaanai/bayaanai` (uses [render.yaml](../../render.yaml)).
+   - Enter the 5 secret env vars (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) and set `FRONTEND_ORIGIN=https://bayaanai.github.io` -> deploy backend & note live HTTPS URL `https://<service>.onrender.com`.
+6. **GitHub Repository Settings (`bayaanai/bayaanai`)**:
+   - **Settings → Pages → Build and deployment → Source:** select **`GitHub Actions`**.
+   - **Settings → Secrets and variables → Actions → Variables:** add:
+     - `VITE_API_BASE` = `https://<service>.onrender.com`
+     - `VITE_BASE_PATH` = `/bayaanai/`
+   - Go to **Actions → Deploy BayaanAI Frontend to GitHub Pages → Run workflow**.
+
+---
+
+## 4. Database Backup Reminder
+Even in managed Postgres, keep periodic logical backups with [backup_db.py](../../backend/scripts/backup_db.py):
 ```bash
-# Local SQLite safe online backup (with automatic integrity_check)
-cd backend
-.\.venv\Scripts\python.exe scripts\backup_db.py --action backup
-
-# Restore SQLite backup
-.\.venv\Scripts\python.exe scripts\backup_db.py --action restore --input backups\bayaanai_YYYYMMDDTHHMMSSZ.db
-
-# Managed PostgreSQL logical backup (requires pg_dump)
-python scripts/backup_db.py --action backup
+DATABASE_URL="postgresql://..." python backend/scripts/backup_db.py --action backup
 ```
-
----
-
-## 5. Local Hardware & Concurrency Reality (Laptop Deployment)
-- Tested on Intel Core i5-5300U (2C/4T @ 2.30 GHz), 11.89 GB RAM, CPU-only, Windows:
-  - `faster-whisper-large-v3-turbo`: ~0.81 GB RAM delta, ~9.1× slower than real time (~175s for 19s audio).
-  - `ollama llama3.2:3b`: RAM peaks ~94–95%, ~2.7 tok/s (~107s–261s per job).
-  - **Concurrency limit:** Run STT and LLM sequentially (automatic in BayaanAI via `unload_whisper_model()` + `OLLAMA_KEEP_ALIVE=30s`) with **1 Uvicorn worker** (`--workers 1`) and **1 concurrent AI job** on CPU-only laptops or small instances.

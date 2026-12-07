@@ -29,6 +29,13 @@ from app.services.media import (
     stream_media_response,
     validate_media_file,
 )
+from app.services.storage import (
+    SUPABASE_FREE_MAX_FILE_BYTES,
+    delete_stored_media,
+    is_remote_storage_path,
+    proxy_supabase_range_response,
+    upload_to_supabase,
+)
 
 router = APIRouter(prefix="/api", tags=["projects"])
 
@@ -305,16 +312,23 @@ async def upload_project(
     target = settings.upload_dir / stored_name
     size = 0
 
+    max_allowed_bytes = (
+        min(settings.max_upload_bytes, SUPABASE_FREE_MAX_FILE_BYTES)
+        if settings.uses_supabase_storage
+        else settings.max_upload_bytes
+    )
+    max_allowed_mb = max(1, max_allowed_bytes // (1024 * 1024))
+
     try:
         with target.open("wb") as out:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
-                if size > settings.max_upload_bytes:
+                if size > max_allowed_bytes:
                     out.close()
                     target.unlink(missing_ok=True)
                     raise HTTPException(
                         status_code=413,
-                        detail=f"Maximum upload size is {settings.max_upload_mb} MB.",
+                        detail=f"Maximum upload size is {max_allowed_mb} MB.",
                     )
                 out.write(chunk)
     except HTTPException:
@@ -339,6 +353,18 @@ async def upload_project(
     mime = file.content_type or guess_mime_type(orig_name)
     media_kind = detect_media_kind(ext)
 
+    final_storage_path = str(target)
+    if settings.uses_supabase_storage:
+        try:
+            final_storage_path = await upload_to_supabase(
+                target,
+                f"{current_user.id}/{stored_name}",
+                mime,
+                settings,
+            )
+        finally:
+            target.unlink(missing_ok=True)
+
     project = Project(
         id=pid,
         user_id=current_user.id,
@@ -353,7 +379,7 @@ async def upload_project(
         user_id=current_user.id,
         original_filename=orig_name,
         stored_filename=stored_name,
-        storage_path=str(target),
+        storage_path=final_storage_path,
         mime_type=mime,
         file_size_bytes=size,
         media_kind=media_kind,
@@ -412,15 +438,16 @@ def update_project_meta(
 
 
 @router.delete("/projects/{pid}")
-def delete_project(
+async def delete_project(
     pid: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    settings = get_settings()
     project = get_owned_project(db, pid, current_user.id)
     filename = project.uploaded_file.original_filename if project.uploaded_file else project.title
     if project.uploaded_file:
-        Path(project.uploaded_file.storage_path).unlink(missing_ok=True)
+        await delete_stored_media(project.uploaded_file.storage_path, settings)
     db.add(
         ActivityLog(
             user_id=current_user.id,
@@ -435,14 +462,23 @@ def delete_project(
 
 
 @router.get("/projects/{pid}/media")
-def stream_project_media(
+async def stream_project_media(
     pid: str,
     request: Request,
     current_user: User = Depends(get_media_user),
     db: Session = Depends(get_db),
 ):
+    settings = get_settings()
     project = get_owned_project(db, pid, current_user.id)
     if not project.uploaded_file:
         raise HTTPException(status_code=404, detail="No media file attached to this project.")
-    file_path = Path(project.uploaded_file.storage_path)
+    raw_path = project.uploaded_file.storage_path
+    if is_remote_storage_path(raw_path):
+        return await proxy_supabase_range_response(
+            request,
+            raw_path,
+            project.uploaded_file.mime_type,
+            settings,
+        )
+    file_path = Path(raw_path)
     return stream_media_response(request, file_path, project.uploaded_file.mime_type)

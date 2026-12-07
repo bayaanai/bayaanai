@@ -16,6 +16,10 @@ DEFAULT_DEV_JWT_SECRET = "bayaanai-local-dev-secret-change-before-production"
 def _resolve_database_url() -> str:
     explicit = os.getenv("DATABASE_URL", "").strip()
     if explicit:
+        if explicit.startswith("postgres://"):
+            return "postgresql+psycopg://" + explicit[len("postgres://") :]
+        if explicit.startswith("postgresql://"):
+            return "postgresql+psycopg://" + explicit[len("postgresql://") :]
         return explicit
     db_path = os.getenv("DATABASE_PATH", "").strip()
     if db_path:
@@ -46,6 +50,16 @@ class Settings:
 
         self.max_upload_mb: int = int((os.getenv("MAX_UPLOAD_MB") or "200").strip())
         self.max_upload_bytes: int = self.max_upload_mb * 1024 * 1024
+
+        # Persistent cloud object storage (optional Supabase Storage; local disk fallback)
+        self.storage_provider: str = os.getenv("STORAGE_PROVIDER", "auto").strip().lower()
+        self.supabase_url: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+        self.supabase_service_role_key: str = os.getenv(
+            "SUPABASE_SERVICE_ROLE_KEY", ""
+        ).strip()
+        self.supabase_storage_bucket: str = (
+            os.getenv("SUPABASE_STORAGE_BUCKET") or "bayaanai-media"
+        ).strip()
 
         self.jwt_secret_key: str = (
             os.getenv("JWT_SECRET_KEY") or DEFAULT_DEV_JWT_SECRET
@@ -126,6 +140,12 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def uses_supabase_storage(self) -> bool:
+        if self.storage_provider == "local":
+            return False
+        return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property
     def has_strong_jwt_secret(self) -> bool:

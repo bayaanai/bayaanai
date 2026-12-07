@@ -221,10 +221,13 @@ async def _transcribe_openai_compatible(
     headers = {"Authorization": f"Bearer {api_key}"}
     url = f"{base_url.rstrip('/')}/audio/transcriptions"
 
+    from app.services.storage import extract_compact_mp3_for_stt
+
+    send_path, created_compact = extract_compact_mp3_for_stt(file_path)
     try:
         async with httpx.AsyncClient(timeout=300) as client:
-            with file_path.open("rb") as audio_file:
-                files = {"file": (file_path.name, audio_file, "application/octet-stream")}
+            with send_path.open("rb") as audio_file:
+                files = {"file": (send_path.name, audio_file, "application/octet-stream")}
                 resp = await client.post(url, headers=headers, data=data, files=files)
         resp.raise_for_status()
         payload = resp.json()
@@ -248,6 +251,9 @@ async def _transcribe_openai_compatible(
             status_code=503,
             detail=f"Could not reach {provider_label.title()} Whisper API: {str(exc)[:180]}",
         ) from exc
+    finally:
+        if created_compact:
+            send_path.unlink(missing_ok=True)
 
     detected = payload.get("language") or whisper_lang or "auto"
     raw_words = payload.get("words") or []

@@ -536,3 +536,94 @@ def test_translation_groq_diagnostics_and_backup(monkeypatch, tmp_path):
         assert restored_copy.exists() and restored_copy.stat().st_size > 0
 
         client.delete(f"/api/projects/{pid}", headers=headers)
+
+
+def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch):
+    from app.config import _resolve_database_url, get_settings
+    from app.services import storage as storage_svc
+
+    # 1. Neon / Heroku postgres:// URLs normalize to postgresql+psycopg:// cleanly
+    orig_db_url = os.environ.get("DATABASE_URL", "")
+    try:
+        os.environ["DATABASE_URL"] = "postgres://user:pass@ep-demo.neon.tech/neondb?sslmode=require"
+        assert _resolve_database_url().startswith("postgresql+psycopg://user:pass@ep-demo.neon.tech")
+        os.environ["DATABASE_URL"] = "postgresql://user:pass@ep-demo.neon.tech/neondb"
+        assert _resolve_database_url().startswith("postgresql+psycopg://user:pass@ep-demo.neon.tech")
+    finally:
+        os.environ["DATABASE_URL"] = orig_db_url
+
+    # 2. Persistent Supabase Storage upload + Range media streaming + cleanup (mocked HTTP, zero live cloud calls)
+    async def _fake_upload(local_path, object_key, mime_type, settings):
+        assert local_path.exists()
+        assert object_key.endswith(".wav")
+        return f"supabase://{settings.supabase_storage_bucket}/{object_key}"
+
+    deleted_refs = []
+
+    async def _fake_delete(storage_path, settings):
+        deleted_refs.append(storage_path)
+
+    from fastapi.responses import Response
+
+    async def _fake_proxy(request, storage_path, fallback_mime, settings):
+        assert storage_path.startswith("supabase://")
+        return Response(content=b"RIFF_RANGE_DATA", status_code=206, media_type="audio/wav")
+
+    monkeypatch.setattr("app.routers.projects_router.upload_to_supabase", _fake_upload)
+    monkeypatch.setattr("app.routers.projects_router.delete_stored_media", _fake_delete)
+    monkeypatch.setattr("app.routers.projects_router.proxy_supabase_range_response", _fake_proxy)
+    monkeypatch.setattr("app.routers.auth_router.delete_stored_media", _fake_delete)
+
+    orig_supa_url = os.environ.get("SUPABASE_URL", "")
+    orig_supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    orig_sp = os.environ.get("STORAGE_PROVIDER", "")
+    try:
+        os.environ["SUPABASE_URL"] = "https://demo-proj.supabase.co"
+        os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-test-key"
+        os.environ["STORAGE_PROVIDER"] = "supabase"
+        get_settings.cache_clear()
+
+        with TestClient(app) as client:
+            st = client.get("/api/system/status")
+            assert st.status_code == 200
+            assert st.json()["supabase_storage_configured"] is True
+            assert st.json()["max_upload_mb"] <= 50
+
+            u = client.post(
+                "/api/auth/signup",
+                json={
+                    "full_name": "Cloud Storage Tester",
+                    "email": "cloud.storage@example.com",
+                    "password": "Password123!",
+                },
+            )
+            assert u.status_code == 201
+            headers = {"Authorization": f"Bearer {u.json()['access_token']}"}
+
+            up = client.post(
+                "/api/projects/upload",
+                headers=headers,
+                files={"file": ("cloud_lecture.wav", _make_wav_bytes(), "audio/wav")},
+                data={"title": "Persistent Storage Lecture"},
+            )
+            assert up.status_code == 200
+            pid = up.json()["id"]
+
+            # Local disk copy must be removed after uploading to Supabase Storage
+            stored_local = [f for f in TEST_UPLOADS.iterdir() if pid in f.name]
+            assert stored_local == []
+
+            detail = client.get(f"/api/projects/{pid}", headers=headers).json()
+            media_tok = detail["media_token"]
+            stream = client.get(f"/api/projects/{pid}/media?media_token={media_tok}")
+            assert stream.status_code == 206
+            assert stream.content == b"RIFF_RANGE_DATA"
+
+            del_res = client.delete(f"/api/projects/{pid}", headers=headers)
+            assert del_res.status_code == 200
+            assert any(pid in x and x.startswith("supabase://") for x in deleted_refs)
+    finally:
+        os.environ["SUPABASE_URL"] = orig_supa_url
+        os.environ["SUPABASE_SERVICE_ROLE_KEY"] = orig_supa_key
+        os.environ["STORAGE_PROVIDER"] = orig_sp
+        get_settings.cache_clear()

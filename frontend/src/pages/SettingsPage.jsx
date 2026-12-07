@@ -256,6 +256,8 @@ export default function SettingsPage() {
               <div className="eyebrow">Database &amp; Storage</div>
               <div style={{ fontWeight: 600, marginTop: 6 }}>{sysStatus.database_engine}</div>
               <div className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 6 }}>
+                Media Store: {sysStatus.storage_backend || "Local Disk"}
+                <br />
                 Max Upload: {sysStatus.max_upload_mb} MB
                 <br />
                 FFmpeg: {sysStatus.ffmpeg_available ? "Available" : "Missing"}

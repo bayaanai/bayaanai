@@ -37,13 +37,20 @@ from app.services.summarization import (
     generate_structured_summary,
     translate_transcript,
 )
+from app.services.storage import download_to_temp_file
 from app.services.transcription import ensure_stt_ready, transcribe_media_file
 
 router = APIRouter(prefix="/api", tags=["studio"])
 
 
 async def _execute_transcription(db: Session, project: Project, user_id: str, target_lang: str, settings):
-    file_path = Path(project.uploaded_file.storage_path)
+    suffix = Path(project.uploaded_file.stored_filename or ".mp3").suffix or ".mp3"
+    file_path, cleanup_temp = await download_to_temp_file(
+        project.uploaded_file.storage_path,
+        settings.upload_dir,
+        suffix,
+        settings,
+    )
     try:
         output = await transcribe_media_file(file_path, target_lang, settings)
     except HTTPException as exc:
@@ -59,6 +66,22 @@ async def _execute_transcription(db: Session, project: Project, user_id: str, ta
         )
         db.commit()
         raise
+    except Exception as exc:
+        project.status = "failed"
+        project.error_message = f"Unexpected transcription error: {str(exc)[:180]}"
+        db.add(
+            ActivityLog(
+                user_id=user_id,
+                project_id=project.id,
+                action="transcription_failed",
+                details=str(exc)[:250],
+            )
+        )
+        db.commit()
+        raise
+    finally:
+        if cleanup_temp:
+            file_path.unlink(missing_ok=True)
 
     final_text = output.transcript_text
     script_mode = output.script_mode

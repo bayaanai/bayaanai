@@ -1,16 +1,18 @@
 FROM python:3.12-slim
 
+ARG REQUIREMENTS_FILE=requirements-cloud.txt
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg && \
+    apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY ${REQUIREMENTS_FILE} requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .

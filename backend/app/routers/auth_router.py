@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import ActivityLog, UploadedFile, User
 from app.rate_limit import enforce_rate_limit
+from app.services.storage import delete_stored_media
 from app.schemas import (
     AuthResponse,
     LoginRequest,
@@ -137,13 +138,14 @@ def change_password(
 
 
 @router.delete("/account")
-def delete_account(
+async def delete_account(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    settings = get_settings()
     files = db.scalars(select(UploadedFile).where(UploadedFile.user_id == current_user.id)).all()
     for f in files:
-        Path(f.storage_path).unlink(missing_ok=True)
+        await delete_stored_media(f.storage_path, settings)
     db.delete(current_user)
     db.commit()
     return {"deleted": True}
