@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Query, status
@@ -22,8 +25,28 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
 
+def _verify_pbkdf2_sha256(password: str, password_hash: str) -> bool:
+    parts = password_hash.split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iterations = int(parts[1])
+        salt_b64 = parts[2] + "=" * ((4 - len(parts[2]) % 4) % 4)
+        digest_b64 = parts[3] + "=" * ((4 - len(parts[3]) % 4) % 4)
+        salt = base64.urlsafe_b64decode(salt_b64.encode("ascii"))
+        expected = base64.urlsafe_b64decode(digest_b64.encode("ascii"))
+    except Exception:
+        return False
+    if iterations < 10_000:
+        return False
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, dklen=len(expected))
+    return hmac.compare_digest(derived, expected)
+
+
 def verify_password(password: str, password_hash: str) -> bool:
-    """Verify a plaintext password against a stored bcrypt hash."""
+    """Verify plaintext password against bcrypt or Cloudflare-compatible pbkdf2_sha256 hashes."""
+    if password_hash.startswith("pbkdf2_sha256$"):
+        return _verify_pbkdf2_sha256(password, password_hash)
     try:
         return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
     except ValueError:

@@ -126,6 +126,7 @@ export default function UploadStudioPage() {
         title: title.trim() || file.name,
         sourceType,
         language,
+        durationSeconds: localDuration,
         onProgress: (pct) => setProgress(pct),
         signal: controller.signal,
       });
@@ -136,13 +137,17 @@ export default function UploadStudioPage() {
       if (autoTranscribe) {
         setStage("transcribing");
         try {
-          await apiFetch(
+          const trRes = await apiFetch(
             `/api/projects/${created.id}/transcribe?language=${encodeURIComponent(
               language
             )}&async_job=true`,
             { method: "POST" }
           );
-          notify("Transcription started in background. Opening editor...", "info", 5000);
+          if (trRes?.status === "transcribed") {
+            notify("Transcription completed! Opening editor...", "success", 5000);
+          } else {
+            notify("Transcription started in background. Opening editor...", "info", 5000);
+          }
           navigate(`/projects/${created.id}/editor`);
           return;
         } catch (trErr) {

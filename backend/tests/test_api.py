@@ -556,6 +556,20 @@ def test_cors_origin_normalization_and_startup_migrations():
     res = run_startup_migrations()
     assert res in {"stamped_head", "upgraded_head"}
 
+    # Cloudflare PBKDF2-SHA256 hashes must verify cleanly in local Python backend too
+    import base64, hashlib
+    from app.auth import verify_password
+    salt = b"1234567890abcdef"
+    dk = hashlib.pbkdf2_hmac("sha256", b"CloudPass123!", salt, 100_000, dklen=32)
+    cf_hash = (
+        "pbkdf2_sha256$100000$"
+        + base64.urlsafe_b64encode(salt).decode().rstrip("=")
+        + "$"
+        + base64.urlsafe_b64encode(dk).decode().rstrip("=")
+    )
+    assert verify_password("CloudPass123!", cf_hash) is True
+    assert verify_password("WrongPass", cf_hash) is False
+
 
 def test_gemini_uses_header_key_and_handles_retired_model_fallback(monkeypatch):
     import asyncio

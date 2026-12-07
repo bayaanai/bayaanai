@@ -60,14 +60,16 @@ export async function apiFetch(path, options = {}) {
   return data;
 }
 
-export function uploadWithProgress({
-  file,
-  title,
-  sourceType,
-  language,
-  onProgress,
-  signal,
-}) {
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function uploadViaMultipartFallback({ file, title, sourceType, language, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const form = new FormData();
@@ -127,11 +129,123 @@ export function uploadWithProgress({
   });
 }
 
+function putFileToSignedUrl(signedUrl, file, mimeType, onProgress, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", signedUrl);
+    if (mimeType) {
+      xhr.setRequestHeader("Content-Type", mimeType);
+    }
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && typeof onProgress === "function") {
+        const pct = Math.min(98, Math.round((evt.loaded / evt.total) * 98));
+        onProgress(pct, evt.loaded, evt.total);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`Direct cloud storage upload failed (${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Network error while uploading directly to private cloud storage."));
+    xhr.onabort = () => {
+      const err = new Error("Upload cancelled.");
+      err.aborted = true;
+      reject(err);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        xhr.abort();
+        return;
+      }
+      signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    }
+    xhr.send(file);
+  });
+}
+
+export async function uploadWithProgress({
+  file,
+  title,
+  sourceType,
+  language,
+  durationSeconds,
+  onProgress,
+  signal,
+}) {
+  try {
+    const headerBuf = await file.slice(0, 64).arrayBuffer();
+    const initRes = await apiFetch("/api/projects/upload-init", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name,
+        content_type: file.type || "",
+        file_size_bytes: file.size,
+        title,
+        source_type: sourceType,
+        language,
+        duration_seconds: durationSeconds ?? null,
+        header_b64: arrayBufferToBase64(headerBuf),
+      }),
+    });
+
+    if (initRes?.signed_url && initRes?.project_id) {
+      try {
+        await putFileToSignedUrl(initRes.signed_url, file, initRes.mime_type || file.type, onProgress, signal);
+        const completed = await apiFetch(`/api/projects/${initRes.project_id}/upload-complete`, {
+          method: "POST",
+        });
+        if (typeof onProgress === "function") onProgress(100, file.size, file.size);
+        return completed;
+      } catch (uploadErr) {
+        await apiFetch(`/api/projects/${initRes.project_id}`, { method: "DELETE" }).catch(() => {});
+        throw uploadErr;
+      }
+    }
+  } catch (err) {
+    // Local Python FastAPI does not expose upload-init (404/405) — fall back transparently to multipart upload
+    if (err?.status !== 404 && err?.status !== 405) {
+      throw err;
+    }
+  }
+
+  return uploadViaMultipartFallback({ file, title, sourceType, language, onProgress, signal });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function downloadProjectExport(projectId, format, fallbackFilename) {
   const token = getToken();
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/export.${format}`, {
+  const fmt = String(format || "txt").toLowerCase();
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/export.${fmt}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+
+  if (res.status === 501 && (fmt === "pdf" || fmt === "docx")) {
+    const project = await apiFetch(`/api/projects/${projectId}`);
+    const { buildClientDocxBlob, buildClientPdfBlob } = await import("../utils/clientExporters");
+    const blob = fmt === "pdf" ? await buildClientPdfBlob(project) : await buildClientDocxBlob(project);
+    const stem = String(project.title || "bayaanai").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50) || "bayaanai";
+    const filename = fallbackFilename || `${stem}.${fmt}`;
+    triggerBlobDownload(blob, filename);
+    await apiFetch(`/api/projects/${projectId}/exports/record`, {
+      method: "POST",
+      body: JSON.stringify({ format: fmt, filename, file_size_bytes: blob.size }),
+    }).catch(() => {});
+    return;
+  }
+
   if (!res.ok) {
     const errText = await res.text();
     let msg = `Export failed (${res.status})`;
@@ -146,15 +260,8 @@ export async function downloadProjectExport(projectId, format, fallbackFilename)
   const blob = await res.blob();
   const disp = res.headers.get("Content-Disposition") || "";
   const match = disp.match(/filename="?([^"]+)"?/i);
-  const filename = (match && match[1]) || fallbackFilename || `bayaanai.${format}`;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const filename = (match && match[1]) || fallbackFilename || `bayaanai.${fmt}`;
+  triggerBlobDownload(blob, filename);
 }
 
 export function getMediaStreamUrl(projectId, mediaToken) {

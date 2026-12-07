@@ -260,9 +260,9 @@ export default function SettingsPage() {
                 <br />
                 Max Upload: {sysStatus.max_upload_mb} MB
                 <br />
-                FFmpeg: {sysStatus.ffmpeg_available ? "Available" : "Missing"}
+                FFmpeg: {sysStatus.ffmpeg_available ? "Available" : sysStatus.cloud_serverless ? "Cloud 25 MB direct" : "Missing"}
                 <br />
-                FFprobe: {sysStatus.ffprobe_available ? "Available" : "Missing"}
+                FFprobe: {sysStatus.ffprobe_available ? "Available" : sysStatus.cloud_serverless ? "Browser metadata" : "Missing"}
               </div>
             </div>
 

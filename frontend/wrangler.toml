@@ -1,0 +1,14 @@
+name = "bayaanai"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "dist"
+
+[vars]
+ENVIRONMENT = "production"
+STORAGE_PROVIDER = "supabase"
+SUPABASE_STORAGE_BUCKET = "bayaanai-media"
+MAX_UPLOAD_MB = "25"
+GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+GROQ_MODEL = "openai/gpt-oss-120b"
+GEMINI_MODEL = "gemini-3.8-flash"
+RATE_LIMIT_AUTH_PER_MIN = "20"
+RATE_LIMIT_SUPPORT_PER_MIN = "10"

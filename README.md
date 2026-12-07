@@ -97,5 +97,5 @@ Check live engine readiness anytime inside the app under **Account Settings → 
 
 ## Database Backups & Deployment Guides
 - **Database Backup / Restore**: Run `python backend/scripts/backup_db.py --action backup` (uses online `sqlite3.Connection.backup()` + `PRAGMA integrity_check` or `pg_dump` for PostgreSQL).
-- **Card-Free Public Hosting (GitHub Pages + Render/Koyeb/HF Spaces + Neon Postgres + Groq/Gemini)**: See [deploy/FREE_HOSTING_AND_GITHUB_GUIDE.md](deploy/FREE_HOSTING_AND_GITHUB_GUIDE.md) and [backend/Dockerfile](backend/Dockerfile).
+- **Cloudflare Pages + Pages Functions (`Path 1` Card-Free Public Architecture)**: See [deploy/FREE_HOSTING_AND_GITHUB_GUIDE.md](deploy/FREE_HOSTING_AND_GITHUB_GUIDE.md), [frontend/functions/api/[[path]].ts](frontend/functions/api/[[path]].ts), and [frontend/wrangler.toml](frontend/wrangler.toml).
 - **VPS / EC2 Self-Hosting**: See [deploy/AWS_EC2_DEPLOYMENT.md](deploy/AWS_EC2_DEPLOYMENT.md) for Ubuntu, PostgreSQL, Systemd, Nginx, and Certbot HTTPS setup.
