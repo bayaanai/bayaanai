@@ -105,10 +105,6 @@ async def _call_openai(prompt: str, settings: Settings, json_mode: bool = False)
 
 
 async def _call_gemini(prompt: str, settings: Settings, json_mode: bool = False) -> tuple[str, str]:
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{settings.gemini_model}:generateContent?key={settings.gemini_api_key}"
-    )
     gen_config: dict[str, Any] = {"temperature": 0.2}
     if json_mode:
         gen_config["responseMimeType"] = "application/json"
@@ -117,16 +113,33 @@ async def _call_gemini(prompt: str, settings: Settings, json_mode: bool = False)
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": gen_config,
     }
+    headers = {
+        "Content-Type": "application/json",
+        # Pass key via header so httpx URL logs never leak GEMINI_API_KEY
+        "x-goog-api-key": settings.gemini_api_key,
+    }
+
+    candidates_models = list(dict.fromkeys([settings.gemini_model, "gemini-3.8-flash", "gemini-3.5-flash-lite"]))
+    last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(url, json=body)
-        resp.raise_for_status()
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        if not candidates:
-            raise ValueError("Empty response from Gemini API.")
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts).strip()
-        return text, settings.gemini_model
+        for model_id in candidates_models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+            resp = await client.post(url, headers=headers, json=body)
+            if resp.status_code == 404:
+                last_error = ValueError(f"Gemini model '{model_id}' not found (HTTP 404).")
+                continue
+            if resp.status_code == 429:
+                raise ValueError("Gemini free-tier rate limit reached (HTTP 429). Retry shortly.")
+            resp.raise_for_status()
+            data = resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise ValueError("Empty response from Gemini API.")
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+            return text, model_id
+
+    raise last_error or ValueError("Configured Gemini model unavailable.")
 
 
 async def _invoke_llm(prompt: str, settings: Settings, json_mode: bool = False) -> tuple[str, str, str]:

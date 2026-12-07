@@ -557,6 +557,54 @@ def test_cors_origin_normalization_and_startup_migrations():
     assert res in {"stamped_head", "upgraded_head"}
 
 
+def test_gemini_uses_header_key_and_handles_retired_model_fallback(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.services import summarization as sum_svc
+
+    seen_requests = []
+
+    class _FakeGeminiResp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    class _FakeGeminiClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            seen_requests.append((url, dict(headers or {})))
+            if "gemini-2.5-flash" in url:
+                return _FakeGeminiResp(404)
+            return _FakeGeminiResp(
+                200,
+                {"candidates": [{"content": {"parts": [{"text": "Summarized safely."}]}}]},
+            )
+
+    monkeypatch.setattr(sum_svc.httpx, "AsyncClient", _FakeGeminiClient)
+    cfg = SimpleNamespace(gemini_api_key="dummy-gemini-key", gemini_model="gemini-2.5-flash")
+    txt, used_model = asyncio.run(sum_svc._call_gemini("Test prompt", cfg))
+    assert txt == "Summarized safely."
+    assert used_model == "gemini-3.8-flash"
+    for url, hdrs in seen_requests:
+        assert "key=" not in url
+        assert hdrs["x-goog-api-key"] == "dummy-gemini-key"
+
+
 def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch, tmp_path):
     from app.config import _resolve_database_url, get_settings
     from app.services import storage as storage_svc

@@ -9,13 +9,13 @@
 ### A. Frontend Static Hosting (`$0/mo`, HTTPS)
 | Option | Payment Card Required | Key Limits | Verdict for BayaanAI |
 | :--- | :--- | :--- | :--- |
-| **GitHub Pages** | **No** (public repo) | 1 GB site limit, 100 GB/mo soft bandwidth, HTTPS included | **RECOMMENDED** — Already configured cleanly in [.github/workflows/deploy-pages.yml](../../.github/workflows/deploy-pages.yml). |
-| **Cloudflare Pages** | **No** | Unlimited bandwidth for static sites, 500 builds/mo | Alternative fallback if custom root path without `/bayaanai/` is wanted. |
+| **Cloudflare Pages Free** | **No** | **Commercial SaaS permitted**, unlimited bandwidth & static requests, `500` builds/mo (`1` concurrent, `20 min` timeout), `20,000` files, `25 MiB` max file asset, native GitHub CI/CD, HTTP 200 SPA routing via `frontend/public/_redirects` (`VITE_BASE_PATH=/`) | **RECOMMENDED** — Complies with commercial SaaS terms cleanly with unlimited static bandwidth. |
+| **GitHub Pages** | **No** (public repo) | `1 GB` site limit, `100 GB/mo` soft bandwidth — **Official docs prohibit commercial SaaS / facilitating commercial transactions** (`docs.github.com`) | **REJECTED for commercial SaaS** — Policy-restricted for SaaS applications. |
 
 ### B. FastAPI Backend + FFmpeg Container Host (`$0/mo`, HTTPS)
 | Option | Payment Card Required | Compute / RAM / Bandwidth / Sleep | Verdict for BayaanAI |
 | :--- | :--- | :--- | :--- |
-| **Render Free Web Service** | **No** | `512 MB RAM`, `0.1` shared vCPU, `750` instance hrs/mo, **`5 GB/mo` outbound bandwidth**, sleeps after **`15 min` idle** (`30–60s` cold start), **ephemeral disk** | **RECOMMENDED** — Card-free, supports our slim [Dockerfile](../../backend/Dockerfile) + FFmpeg (`requirements-cloud.txt`), pauses cleanly at bandwidth limit with zero bill. |
+| **Render Free Web Service** | **No** | `512 MB RAM`, `0.1` CPU, `750` instance hrs/mo, monthly workspace outbound bandwidth cap (pauses until next cycle with zero bill when no card), **sleeps after `15 min` idle** (`30–60s` cold start), ephemeral local disk. *Note: Render docs state Free tier targets personal/evaluation use rather than paid commercial SLA.* | **RECOMMENDED (Card-Free Evaluation / Demo Host)** — Only verified no-card Docker host currently available for FastAPI + FFmpeg. |
 | **Koyeb Free** | **YES** (`$29` pre-auth hold) | `512 MB RAM`, 1 hr sleep | Excluded (requires payment card verification). |
 | **Hugging Face Docker Spaces** | **PRO ($9/mo)** | Standard CPU Docker/Gradio Spaces now require PRO plan | Excluded (no longer free for arbitrary FastAPI Docker containers). |
 | **Oracle Cloud Always Free / AWS Free Tier** | **YES** | Card verification mandatory at signup | Excluded whenever strict card-free setup is required. |
@@ -65,15 +65,16 @@ Before giving final approval to trigger live deployment, create **4 free (no-car
    - Generate an API key (`GROQ_API_KEY`).
 4. **Google AI Studio** (https://aistudio.google.com):
    - Generate a fallback free-tier Gemini API key (`GEMINI_API_KEY`).
-5. **Render** (https://render.com):
-   - Sign in with GitHub -> **New + → Blueprint** (or Web Service) -> select `bayaanai/bayaanai` (uses [render.yaml](../../render.yaml)).
-   - Enter the 5 secret env vars (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) and set `FRONTEND_ORIGIN=https://bayaanai.github.io` -> deploy backend & note live HTTPS URL `https://<service>.onrender.com`.
-6. **GitHub Repository Settings (`bayaanai/bayaanai`)**:
-   - **Settings → Pages → Build and deployment → Source:** select **`GitHub Actions`**.
-   - **Settings → Secrets and variables → Actions → Variables:** add:
+5. **Render** (https://dashboard.render.com):
+   - Sign in with GitHub -> **New + → Blueprint** -> select `bayaanai/bayaanai` (uses [render.yaml](../../render.yaml)).
+   - Enter the 5 secret env vars (`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`) and set `FRONTEND_ORIGIN=https://<your-project>.pages.dev` -> deploy backend & note live HTTPS URL `https://<service>.onrender.com`.
+6. **Cloudflare Pages Free** (https://dash.cloudflare.com):
+   - Sign in -> **Workers & Pages → Create → Pages → Connect to Git** -> select `bayaanai/bayaanai` (`main`).
+   - **Root directory:** `frontend`, **Build command:** `npm run build`, **Build output directory:** `dist`.
+   - Set **Environment variables (Production)**:
      - `VITE_API_BASE` = `https://<service>.onrender.com`
-     - `VITE_BASE_PATH` = `/bayaanai/`
-   - Go to **Actions → Deploy BayaanAI Frontend to GitHub Pages → Run workflow**.
+     - `VITE_BASE_PATH` = `/`
+   - Deploy (`frontend/public/_redirects` automatically enables HTTP `200` SPA refresh across all routes) and confirm live URL `https://<project>.pages.dev`.
 
 ---
 
