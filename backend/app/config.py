@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -90,9 +91,18 @@ class Settings:
             "FRONTEND_ORIGIN",
             "http://localhost:5173,http://127.0.0.1:5173",
         )
-        self.cors_origins: list[str] = [
-            o.strip() for o in origins_raw.split(",") if o.strip()
-        ]
+        self.cors_origins: list[str] = []
+        for raw_origin in origins_raw.split(","):
+            item = raw_origin.strip()
+            if not item:
+                continue
+            if item == "*":
+                self.cors_origins.append(item)
+                continue
+            parts = urlsplit(item)
+            normalized = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else item.rstrip("/")
+            if normalized not in self.cors_origins:
+                self.cors_origins.append(normalized)
 
         # STT configuration
         self.stt_provider: str = os.getenv("STT_PROVIDER", "auto").strip().lower()

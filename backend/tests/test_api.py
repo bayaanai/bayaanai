@@ -538,6 +538,25 @@ def test_translation_groq_diagnostics_and_backup(monkeypatch, tmp_path):
         client.delete(f"/api/projects/{pid}", headers=headers)
 
 
+def test_cors_origin_normalization_and_startup_migrations():
+    from app.config import get_settings
+    from scripts.migrate_db import run_startup_migrations
+
+    orig_fo = os.environ.get("FRONTEND_ORIGIN", "")
+    try:
+        os.environ["FRONTEND_ORIGIN"] = "https://bayaanai.github.io/bayaanai/, http://localhost:5173/"
+        get_settings.cache_clear()
+        s = get_settings()
+        assert s.cors_origins == ["https://bayaanai.github.io", "http://localhost:5173"]
+    finally:
+        os.environ["FRONTEND_ORIGIN"] = orig_fo
+        get_settings.cache_clear()
+
+    # Running startup migrations on isolated SQLite test DB must succeed idempotently
+    res = run_startup_migrations()
+    assert res in {"stamped_head", "upgraded_head"}
+
+
 def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch, tmp_path):
     from app.config import _resolve_database_url, get_settings
     from app.services import storage as storage_svc

@@ -16,13 +16,19 @@ class Base(DeclarativeBase):
 def _build_engine():
     settings = get_settings()
     connect_args = {}
+    engine_kwargs: dict = {
+        "pool_pre_ping": True,
+        "future": True,
+    }
     if settings.is_sqlite:
         connect_args = {"check_same_thread": False}
+    else:
+        # Recycle pooled Neon connections cleanly before 5-min idle scale-to-zero suspend
+        engine_kwargs.update({"pool_recycle": 240, "pool_size": 5, "max_overflow": 5})
     engine = create_engine(
         settings.database_url,
         connect_args=connect_args,
-        pool_pre_ping=True,
-        future=True,
+        **engine_kwargs,
     )
     if settings.is_sqlite:
         @event.listens_for(engine, "connect")
