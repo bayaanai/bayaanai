@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../server/app";
 import { hashPassword, hashPasswordWithNeon, verifyPassword, verifyPasswordWithNeon } from "../server/auth";
+import { buildSupabaseHeaders, getSupabaseSecret, getSupabaseUrl } from "../server/storage";
 import type { CloudflareEnv } from "../server/types";
 
 // Mock @neondatabase/serverless with an in-memory relational SQL harness matching Postgres queries
@@ -830,4 +831,26 @@ describe("BayaanAI Cloudflare Pages Functions API", () => {
     expect(textFilterList.status).toBe(200);
     expect((await textFilterList.json()).some((p: any) => p.id === textProj.id)).toBe(true);
   }, 45_000);
+
+  it("strips accidental quotes from Supabase env values and only attaches Bearer for JWT keys", () => {
+    const quotedSbEnv: CloudflareEnv = {
+      ...baseEnv,
+      SUPABASE_URL: ' "https://demo-proj.supabase.co/" ',
+      SUPABASE_SECRET_KEY: ' "sb_secret_abc123_example" ',
+    };
+    expect(getSupabaseUrl(quotedSbEnv)).toBe("https://demo-proj.supabase.co");
+    expect(getSupabaseSecret(quotedSbEnv)).toBe("sb_secret_abc123_example");
+    const sbHeaders = buildSupabaseHeaders(quotedSbEnv);
+    expect(sbHeaders.apikey).toBe("sb_secret_abc123_example");
+    expect(sbHeaders.Authorization).toBeUndefined();
+
+    const jwtEnv: CloudflareEnv = {
+      ...baseEnv,
+      SUPABASE_SECRET_KEY: "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123",
+    };
+    const jwtHeaders = buildSupabaseHeaders(jwtEnv);
+    expect(jwtHeaders.Authorization).toBe(
+      "Bearer eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123"
+    );
+  });
 });

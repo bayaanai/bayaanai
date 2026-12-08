@@ -19,11 +19,13 @@ const DISALLOWED_SIGNATURES: Uint8Array[] = [
 ];
 
 export function getSupabaseSecret(env: CloudflareEnv): string {
-  return (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const raw = (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  return raw.replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
 }
 
 export function getSupabaseUrl(env: CloudflareEnv): string {
-  return (env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const raw = (env.SUPABASE_URL || "").trim().replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  return raw.replace(/\/+$/, "");
 }
 
 export function getSupabaseBucket(env: CloudflareEnv): string {
@@ -97,7 +99,7 @@ export function buildSupabaseHeaders(env: CloudflareEnv): Record<string, string>
     apikey: key,
     "User-Agent": "BayaanAI-Worker/2.1",
   };
-  if (key && !key.startsWith("sb_secret_")) {
+  if (key && key.startsWith("eyJ")) {
     headers.Authorization = `Bearer ${key}`;
   }
   return headers;

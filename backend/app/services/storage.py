@@ -34,13 +34,13 @@ def parse_supabase_uri(storage_path: str) -> tuple[str, str]:
 
 def _auth_headers(settings: Settings) -> dict[str, str]:
     """Build backend-only headers supporting both new sb_secret_ keys and legacy JWT service_role keys."""
-    key = settings.supabase_secret_key
+    key = (settings.supabase_secret_key or "").strip().strip("\"'").strip()
     headers = {
         "apikey": key,
         # Non-browser User-Agent prevents Supabase's browser-key guard from rejecting sb_secret_ proxied streams
         "User-Agent": "BayaanAI-Backend/2.1",
     }
-    if key and not key.startswith("sb_secret_"):
+    if key and key.startswith("eyJ"):
         headers["Authorization"] = f"Bearer {key}"
     return headers
 
