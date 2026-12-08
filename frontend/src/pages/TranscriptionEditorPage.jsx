@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  AlertCircle,
   Check,
   Download,
   History,
   Languages,
   Loader2,
   Mic,
+  Pencil,
   RotateCcw,
   Save,
   Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import AppShell from "../components/AppShell";
 import StatusBadge from "../components/StatusBadge";
@@ -53,9 +56,15 @@ export default function TranscriptionEditorPage() {
   const [translating, setTranslating] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [showWordsFor, setShowWordsFor] = useState(null);
+  const [inlineError, setInlineError] = useState("");
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaTitle, setMetaTitle] = useState("");
+  const [metaType, setMetaType] = useState("lecture");
+  const [savingMeta, setSavingMeta] = useState(false);
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
+    setInlineError("");
     try {
       const list = await apiFetch("/api/projects");
       setProjectsList(list || []);
@@ -67,12 +76,17 @@ export default function TranscriptionEditorPage() {
       }
       const detail = await apiFetch(`/api/projects/${targetId}`);
       setProject(detail);
+      setEditingMeta(false);
+      setMetaTitle(detail.title || "");
+      setMetaType(detail.source_type || "lecture");
       setLanguage(detail.language || "auto");
       setRawText(detail.transcript || "");
       setSegments(detail.segments || []);
       setDirty(false);
     } catch (err) {
-      notify(err.message || "Failed to load project.", "error");
+      const msg = err.message || "Failed to load project.";
+      setInlineError(msg);
+      notify(msg, "error");
     } finally {
       setLoading(false);
     }
@@ -123,6 +137,7 @@ export default function TranscriptionEditorPage() {
 
   const handleTranscribe = async () => {
     if (!project) return;
+    setInlineError("");
     setTranscribing(true);
     try {
       const res = await apiFetch(
@@ -141,8 +156,35 @@ export default function TranscriptionEditorPage() {
         setTranscribing(false);
       }
     } catch (err) {
-      notify(err.message || "Transcription failed.", "error", 7000);
+      const msg = err.message || "Transcription failed.";
+      setInlineError(msg);
+      notify(msg, "error", 7000);
       setTranscribing(false);
+    }
+  };
+
+  const handleSaveMeta = async (e) => {
+    e.preventDefault();
+    if (!project || !metaTitle.trim()) return;
+    setSavingMeta(true);
+    setInlineError("");
+    try {
+      await apiFetch(`/api/projects/${project.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: metaTitle.trim(),
+          source_type: metaType,
+        }),
+      });
+      setEditingMeta(false);
+      notify("Project details updated.", "success");
+      await loadWorkspace();
+    } catch (err) {
+      const msg = err.message || "Failed to update project details.";
+      setInlineError(msg);
+      notify(msg, "error");
+    } finally {
+      setSavingMeta(false);
     }
   };
 
@@ -187,6 +229,7 @@ export default function TranscriptionEditorPage() {
 
   const handleConvertScript = async (targetScript) => {
     if (!project) return;
+    setInlineError("");
     setConverting(true);
     try {
       const res = await apiFetch(`/api/projects/${project.id}/transcript/convert-script`, {
@@ -202,7 +245,9 @@ export default function TranscriptionEditorPage() {
       );
       await loadWorkspace();
     } catch (err) {
-      notify(err.message || "Script conversion failed.", "error", 7000);
+      const msg = err.message || "Script conversion failed.";
+      setInlineError(msg);
+      notify(msg, "error", 7000);
     } finally {
       setConverting(false);
     }
@@ -210,6 +255,7 @@ export default function TranscriptionEditorPage() {
 
   const handleTranslate = async (targetLanguage) => {
     if (!project) return;
+    setInlineError("");
     setTranslating(true);
     try {
       const res = await apiFetch(`/api/projects/${project.id}/transcript/translate`, {
@@ -225,7 +271,9 @@ export default function TranscriptionEditorPage() {
       );
       await loadWorkspace();
     } catch (err) {
-      notify(err.message || "Translation failed.", "error", 7000);
+      const msg = err.message || "Translation failed.";
+      setInlineError(msg);
+      notify(msg, "error", 7000);
     } finally {
       setTranslating(false);
     }
@@ -288,89 +336,173 @@ export default function TranscriptionEditorPage() {
           padding: 16,
           marginBottom: 18,
           display: "flex",
-          flexWrap: "wrap",
+          flexDirection: "column",
           gap: 12,
-          alignItems: "center",
-          justifyContent: "space-between",
         }}
       >
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", flex: 1 }}>
-          <select
-            aria-label="Switch project"
-            className="select"
-            style={{ maxWidth: 280 }}
-            value={project.id}
-            onChange={(e) => navigate(`/projects/${e.target.value}/editor`)}
-          >
-            {projectsList.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title}
-              </option>
-            ))}
-          </select>
-          <StatusBadge status={project.status} />
-          <span className="badge">
-            {project.detected_language || project.language}
-          </span>
-          {project.transcript_detail?.word_count > 0 && (
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              {project.transcript_detail.word_count} words · {project.transcript_detail.engine_used}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 12,
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", flex: 1 }}>
+            <select
+              aria-label="Switch project"
+              className="select"
+              style={{ maxWidth: 280 }}
+              value={project.id}
+              onChange={(e) => navigate(`/projects/${e.target.value}/editor`)}
+            >
+              {projectsList.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label="Rename or edit project details"
+              onClick={() => {
+                setMetaTitle(project.title || "");
+                setMetaType(project.source_type || "lecture");
+                setEditingMeta((v) => !v);
+              }}
+            >
+              {editingMeta ? <X size={14} /> : <Pencil size={14} />}
+              {editingMeta ? "Cancel" : "Rename"}
+            </button>
+            <StatusBadge status={project.status} />
+            <span className="badge">{project.source_type}</span>
+            <span className="badge">
+              {project.detected_language || project.language}
             </span>
+            {project.transcript_detail?.word_count > 0 && (
+              <span className="mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                {project.transcript_detail.word_count} words · {project.transcript_detail.engine_used}
+              </span>
+            )}
+          </div>
+
+          {project.uploaded_file ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <select
+                aria-label="Transcription language"
+                className="select"
+                style={{ width: 170 }}
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+              >
+                <option value="auto">Auto Detect</option>
+                <option value="ur">Urdu (اردو)</option>
+                <option value="en">English</option>
+                <option value="roman-ur">Roman Urdu</option>
+                <option value="hi">Hindi</option>
+                <option value="hinglish">Hinglish</option>
+                <option value="pa">Punjabi</option>
+                <option value="bn">Bengali</option>
+                <option value="ta">Tamil</option>
+              </select>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={transcribing}
+                onClick={handleTranscribe}
+              >
+                {transcribing ? <Loader2 size={14} /> : <Mic size={14} />}
+                {transcribing
+                  ? "Transcribing..."
+                  : project.transcript
+                  ? "Re-Transcribe"
+                  : "Transcribe Audio"}
+              </button>
+            </div>
+          ) : (
+            <Link to={`/projects/${project.id}/translate`} className="btn btn-secondary btn-sm">
+              <Languages size={14} />
+              Open in Text Studio
+            </Link>
           )}
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-          <select
-            aria-label="Transcription language"
-            className="select"
-            style={{ width: 170 }}
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
+        {editingMeta && (
+          <form
+            onSubmit={handleSaveMeta}
+            className="surface-panel"
+            style={{
+              padding: 12,
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 10,
+              alignItems: "center",
+            }}
           >
-            <option value="auto">Auto Detect</option>
-            <option value="ur">Urdu (اردو)</option>
-            <option value="en">English</option>
-            <option value="roman-ur">Roman Urdu</option>
-            <option value="hi">Hindi</option>
-            <option value="hinglish">Hinglish</option>
-            <option value="pa">Punjabi</option>
-            <option value="bn">Bengali</option>
-            <option value="ta">Tamil</option>
-          </select>
+            <input
+              aria-label="Project title"
+              className="input"
+              style={{ flex: 1, minWidth: 200 }}
+              value={metaTitle}
+              onChange={(e) => setMetaTitle(e.target.value)}
+              placeholder="Project title"
+              required
+            />
+            <select
+              aria-label="Project category"
+              className="select"
+              style={{ width: 170 }}
+              value={metaType}
+              onChange={(e) => setMetaType(e.target.value)}
+            >
+              <option value="lecture">Lecture</option>
+              <option value="meeting">Meeting</option>
+              <option value="interview">Interview</option>
+              <option value="text">Text &amp; Translation</option>
+              <option value="other">Other</option>
+            </select>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={savingMeta}>
+              <Save size={14} />
+              {savingMeta ? "Saving..." : "Save Details"}
+            </button>
+          </form>
+        )}
+      </div>
 
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={transcribing}
-            onClick={handleTranscribe}
-          >
-            {transcribing ? <Loader2 size={14} /> : <Mic size={14} />}
-            {transcribing
-              ? "Transcribing..."
-              : project.transcript
-              ? "Re-Transcribe"
-              : "Transcribe Audio"}
-          </button>
+      {/* Synced Audio/Video Waveform Player (only when media is attached) */}
+      {project.uploaded_file && project.media_token && (
+        <div style={{ marginBottom: 18 }}>
+          <WaveformPlayer
+            src={getMediaStreamUrl(project.id, project.media_token)}
+            mediaKind={project.media_kind}
+            seekRequest={seekRequest}
+            onTimeUpdate={setCurrentTime}
+          />
         </div>
-      </div>
+      )}
 
-      {/* Synced Audio/Video Waveform Player */}
-      <div style={{ marginBottom: 18 }}>
-        <WaveformPlayer
-          src={getMediaStreamUrl(project.id, project.media_token)}
-          mediaKind={project.media_kind}
-          seekRequest={seekRequest}
-          onTimeUpdate={setCurrentTime}
-        />
-      </div>
-
-      {project.error_message && (
+      {(inlineError || project.error_message) && (
         <div
           role="alert"
           className="surface-panel"
-          style={{ padding: "12px 16px", marginBottom: 16, borderColor: "#777", fontSize: 13 }}
+          style={{
+            padding: "12px 16px",
+            marginBottom: 16,
+            borderColor: "#777",
+            fontSize: 13,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
         >
-          <strong>Engine Notice:</strong> {project.error_message}
+          <AlertCircle size={16} style={{ flexShrink: 0 }} />
+          <div>
+            <strong>{inlineError ? "Notice:" : "Engine Notice:"}</strong>{" "}
+            {inlineError || project.error_message}
+          </div>
         </div>
       )}
 
@@ -447,11 +579,21 @@ export default function TranscriptionEditorPage() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              disabled={converting || translating || !rawText.trim()}
+              onClick={() => handleConvertScript("native_urdu")}
+              title="Convert Roman Urdu text into Urdu Nastaliq/Arabic script"
+            >
+              {converting ? "Converting..." : "To Native Urdu"}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
               disabled={translating || converting || !rawText.trim()}
               onClick={() => handleTranslate("en")}
-              title="Translate Urdu or code-switched transcript into English"
+              title="Translate Urdu or code-switched text into English"
             >
-              {translating ? "Translating..." : "Translate -> EN"}
+              {translating ? "Translating..." : "Urdu -> English"}
             </button>
 
             <button
@@ -459,9 +601,9 @@ export default function TranscriptionEditorPage() {
               className="btn btn-secondary btn-sm"
               disabled={translating || converting || !rawText.trim()}
               onClick={() => handleTranslate("ur")}
-              title="Translate English transcript into Urdu"
+              title="Translate English text into Urdu script"
             >
-              {translating ? "Translating..." : "Translate -> UR"}
+              {translating ? "Translating..." : "English -> Urdu"}
             </button>
 
             <button

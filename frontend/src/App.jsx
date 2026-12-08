@@ -14,6 +14,7 @@ import DashboardPage from "./pages/DashboardPage";
 import UploadStudioPage from "./pages/UploadStudioPage";
 import TranscriptionEditorPage from "./pages/TranscriptionEditorPage";
 import SummaryStudioPage from "./pages/SummaryStudioPage";
+import TextStudioPage from "./pages/TextStudioPage";
 import HistoryPage from "./pages/HistoryPage";
 import SettingsPage from "./pages/SettingsPage";
 import FaqPage from "./pages/FaqPage";
@@ -48,6 +49,22 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <UploadStudioPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/translate"
+            element={
+              <ProtectedRoute>
+                <TextStudioPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/projects/:id/translate"
+            element={
+              <ProtectedRoute>
+                <TextStudioPage />
               </ProtectedRoute>
             }
           />

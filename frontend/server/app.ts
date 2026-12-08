@@ -486,6 +486,7 @@ export function createApiApp() {
         media_kind: r.media_kind || "audio",
         preview: (r.edited_text || "").slice(0, 160),
         has_transcript: Boolean((r.edited_text || "").trim()),
+        has_media: Boolean(r.original_filename),
         has_summary: Number(r.summary_count || 0) > 0,
         created_at: new Date(r.created_at).toISOString(),
         updated_at: new Date(r.updated_at).toISOString(),
@@ -548,6 +549,7 @@ export function createApiApp() {
         media_kind: r.media_kind || "audio",
         preview: (r.edited_text || "").slice(0, 160),
         has_transcript: Boolean((r.edited_text || "").trim()),
+        has_media: Boolean(r.original_filename),
         has_summary: Number(r.summary_count || 0) > 0,
         created_at: new Date(r.created_at).toISOString(),
         updated_at: new Date(r.updated_at).toISOString(),
@@ -718,12 +720,87 @@ export function createApiApp() {
     });
   });
 
+  app.post("/projects/text", async (c) => {
+    const sql = getSql(c.env);
+    const user = await requireSessionUser(c, sql);
+    const body = (await c.req.json().catch(() => null)) as Record<string, string> | null;
+    const textClean = (body?.text || "").trim();
+    if (!textClean || textClean.length > 50000) {
+      throw new HttpError(422, "Provide between 1 and 50,000 characters of text.");
+    }
+    const cleanTitle = (body?.title || "Text Project").trim().slice(0, 255) || "Text Project";
+    const sourceType = ["text", "lecture", "meeting", "interview", "other"].includes(body?.source_type || "")
+      ? (body?.source_type as string)
+      : "text";
+    const language = (body?.language || "auto").trim().slice(0, 32) || "auto";
+    const wordCount = textClean.split(/\s+/).filter(Boolean).length;
+
+    const pid = crypto.randomUUID();
+    const tid = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    await sql`
+      INSERT INTO projects (id, user_id, title, source_type, status, language, created_at, updated_at)
+      VALUES (${pid}, ${user.id}, ${cleanTitle}, ${sourceType}, ${"edited"}, ${language}, ${now}::timestamptz, ${now}::timestamptz)
+    `;
+    await sql`
+      INSERT INTO transcripts (id, project_id, original_text, edited_text, language, script_mode, word_count, engine_used, created_at, updated_at)
+      VALUES (${tid}, ${pid}, ${textClean}, ${textClean}, ${language}, ${"mixed"}, ${wordCount}, ${"text-input"}, ${now}::timestamptz, ${now}::timestamptz)
+    `;
+    await sql`
+      INSERT INTO activity_logs (id, user_id, project_id, action, details, created_at)
+      VALUES (${crypto.randomUUID()}, ${user.id}, ${pid}, 'text_project_created', ${`Created text project '${cleanTitle}' (${wordCount} words)`}, ${now}::timestamptz)
+    `;
+
+    return c.json(
+      {
+        id: pid,
+        title: cleanTitle,
+        filename: cleanTitle,
+        source_type: sourceType,
+        status: "edited",
+        language,
+        detected_language: null,
+        duration_seconds: null,
+        file_size_bytes: 0,
+        media_kind: "audio",
+        preview: textClean.slice(0, 160),
+        has_transcript: true,
+        has_media: false,
+        has_summary: false,
+        created_at: now,
+        updated_at: now,
+        created: now,
+        media_token: null,
+        error_message: null,
+        uploaded_file: null,
+        transcript: textClean,
+        transcript_detail: {
+          id: tid,
+          original_text: textClean,
+          edited_text: textClean,
+          language,
+          script_mode: "mixed",
+          word_count: wordCount,
+          engine_used: "text-input",
+          updated_at: now,
+        },
+        segments: [],
+        summary: "",
+        summary_detail: null,
+        action_items: [],
+        exports: [],
+      },
+      201
+    );
+  });
+
   app.get("/projects/:pid", async (c) => {
     const sql = getSql(c.env);
     const user = await requireSessionUser(c, sql);
     const pid = c.req.param("pid");
     const b = await getOwnedProjectBundle(sql, pid, user.id);
-    const mediaToken = await createMediaToken(user.id, pid, c.env);
+    const mediaToken = b.uploaded_file ? await createMediaToken(user.id, pid, c.env) : null;
     const p = b.project;
     const s = b.latest_summary;
 
@@ -740,6 +817,7 @@ export function createApiApp() {
       media_kind: b.uploaded_file?.media_kind || "audio",
       preview: (b.transcript?.edited_text || "").slice(0, 160),
       has_transcript: Boolean((b.transcript?.edited_text || "").trim()),
+      has_media: Boolean(b.uploaded_file),
       has_summary: Boolean(s),
       created_at: new Date(p.created_at).toISOString(),
       updated_at: new Date(p.updated_at).toISOString(),
@@ -828,7 +906,7 @@ export function createApiApp() {
     const body = (await c.req.json().catch(() => null)) as Record<string, string> | null;
     const title = body?.title !== undefined ? body.title.trim().slice(0, 255) || b.project.title : b.project.title;
     const sourceType =
-      body?.source_type && ["lecture", "meeting", "interview", "other"].includes(body.source_type)
+      body?.source_type && ["text", "lecture", "meeting", "interview", "other"].includes(body.source_type)
         ? body.source_type
         : b.project.source_type;
     const language = body?.language !== undefined ? body.language.trim().slice(0, 32) : b.project.language;

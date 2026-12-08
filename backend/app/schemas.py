@@ -52,6 +52,13 @@ class ProjectUpdateRequest(BaseModel):
     language: str | None = Field(default=None, max_length=32)
 
 
+class TextProjectCreateRequest(BaseModel):
+    title: str = Field(default="Text Project", min_length=1, max_length=255)
+    text: str = Field(min_length=1, max_length=50000)
+    source_type: str = Field(default="text", max_length=32)
+    language: str = Field(default="auto", max_length=32)
+
+
 class WordTimestamp(BaseModel):
     word: str
     start: float

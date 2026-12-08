@@ -827,3 +827,78 @@ def test_supabase_persistent_storage_flow_and_url_normalization(monkeypatch, tmp
         os.environ["SUPABASE_SERVICE_ROLE_KEY"] = orig_supa_key
         os.environ["STORAGE_PROVIDER"] = orig_sp
         get_settings.cache_clear()
+
+
+def test_text_project_translation_native_urdu_and_metadata_patch(monkeypatch):
+    async def _fake_translate(source_text, target_language, settings):
+        if target_language == "en":
+            return ("Today's session covers distributed architecture.", "groq", "openai/gpt-oss-120b")
+        return ("آج کا اجلاس ڈسٹری بیوٹڈ فن تعمیر پر ہے۔", "groq", "openai/gpt-oss-120b")
+
+    async def _fake_convert(source_text, target_script, settings):
+        if target_script == "native_urdu":
+            return ("آج کا اجلاس کامیاب رہا۔", "groq", "openai/gpt-oss-120b")
+        return ("Aaj ka ijlas kamyab raha.", "groq", "openai/gpt-oss-120b")
+
+    monkeypatch.setattr("app.routers.studio_router.translate_transcript", _fake_translate)
+    monkeypatch.setattr("app.routers.studio_router.convert_transcript_script", _fake_convert)
+
+    with TestClient(app) as client:
+        u = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Text Studio User",
+                "email": "textstudio@example.com",
+                "password": "Password123!",
+            },
+        )
+        assert u.status_code == 201
+        headers = {"Authorization": f"Bearer {u.json()['access_token']}"}
+
+        created = client.post(
+            "/api/projects/text",
+            headers=headers,
+            json={
+                "title": "Quick Urdu Draft",
+                "text": "آج کا اجلاس ڈسٹری بیوٹڈ فن تعمیر پر ہے۔",
+                "source_type": "text",
+                "language": "ur",
+            },
+        )
+        assert created.status_code == 201
+        proj = created.json()
+        pid = proj["id"]
+        assert proj["source_type"] == "text"
+        assert proj["has_media"] is False
+        assert proj["media_token"] is None
+
+        renamed = client.patch(
+            f"/api/projects/{pid}",
+            headers=headers,
+            json={"title": "Architecture Translation Notes", "source_type": "text"},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["title"] == "Architecture Translation Notes"
+
+        tr_en = client.post(
+            f"/api/projects/{pid}/transcript/translate",
+            headers=headers,
+            json={"target_language": "en"},
+        )
+        assert tr_en.status_code == 200
+        assert "distributed architecture" in tr_en.json()["transcript"]
+
+        detail = client.get(f"/api/projects/{pid}", headers=headers).json()
+        assert detail["detected_language"] == "en"
+        assert detail["transcript_detail"]["language"] == "en"
+
+        conv_ur = client.post(
+            f"/api/projects/{pid}/transcript/convert-script",
+            headers=headers,
+            json={"target_script": "native_urdu", "text": "Aaj ka ijlas kamyab raha."},
+        )
+        assert conv_ur.status_code == 200
+        assert conv_ur.json()["script_mode"] == "native"
+
+        listed = client.get("/api/projects?source_type=text", headers=headers).json()
+        assert any(item["id"] == pid for item in listed)

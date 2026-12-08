@@ -357,9 +357,10 @@ async def translate_project_transcript(
 
     if project.transcript:
         project.transcript.edited_text = translated
-        project.transcript.detected_language = body.target_language
+        project.transcript.language = body.target_language
         project.transcript.script_mode = "native"
         project.transcript.word_count = len(translated.split())
+    project.detected_language = body.target_language
     db.add(
         ActivityLog(
             user_id=current_user.id,

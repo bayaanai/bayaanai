@@ -40,6 +40,14 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
+    if (user) {
+      setFullName(user.full_name || "");
+      setDefaultSttLang(user.default_transcription_language || "auto");
+      setDefaultSumLang(user.default_summary_language || "English");
+    }
+  }, [user]);
+
+  useEffect(() => {
     loadDiagnostics();
   }, []);
 
@@ -282,18 +290,30 @@ export default function SettingsPage() {
             </div>
 
             <div className="surface-panel" style={{ padding: 16 }}>
-              <div className="eyebrow">AI Summarizer (LLM)</div>
+              <div className="eyebrow">AI Summarizer &amp; Translator (LLM)</div>
               <div style={{ fontWeight: 600, marginTop: 6 }}>
-                {sysStatus.llm.ready ? "Ready" : "Unavailable — Configure in backend/.env"}
+                {sysStatus.llm.ready
+                  ? "Ready"
+                  : sysStatus.cloud_serverless
+                  ? "Not Configured — Add API Keys in Cloudflare Pages"
+                  : "Unavailable — Configure in backend/.env"}
               </div>
               <div className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 6 }}>
-                Ollama: {sysStatus.llm.ollama_reachable ? `Online (${sysStatus.llm.ollama_info})` : "Offline"}
-                <br />
+                {!sysStatus.cloud_serverless && (
+                  <>
+                    Ollama: {sysStatus.llm.ollama_reachable ? `Online (${sysStatus.llm.ollama_info})` : "Offline"}
+                    <br />
+                  </>
+                )}
                 Groq API (Free Tier): {sysStatus.llm.groq_configured ? `Configured (${sysStatus.llm.groq_model})` : "Not set"}
                 <br />
                 Gemini API: {sysStatus.llm.gemini_configured ? `Configured (${sysStatus.llm.gemini_model})` : "Not set"}
-                <br />
-                OpenAI API: {sysStatus.llm.openai_configured ? `Configured (${sysStatus.llm.openai_model})` : "Not set"}
+                {!sysStatus.cloud_serverless && (
+                  <>
+                    <br />
+                    OpenAI API: {sysStatus.llm.openai_configured ? `Configured (${sysStatus.llm.openai_model})` : "Not set"}
+                  </>
+                )}
               </div>
             </div>
           </div>

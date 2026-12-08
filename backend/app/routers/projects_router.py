@@ -17,10 +17,11 @@ from app.models import (
     ActivityLog,
     ExportHistory,
     Project,
+    Transcript,
     UploadedFile,
     User,
 )
-from app.schemas import ProjectUpdateRequest
+from app.schemas import ProjectUpdateRequest, TextProjectCreateRequest
 from app.services.media import (
     ALLOWED_EXTENSIONS,
     detect_media_kind,
@@ -67,6 +68,7 @@ def serialize_project_summary(p: Project) -> dict:
         "media_kind": p.uploaded_file.media_kind if p.uploaded_file else "audio",
         "preview": preview,
         "has_transcript": bool(p.transcript and p.transcript.edited_text.strip()),
+        "has_media": bool(p.uploaded_file),
         "has_summary": len(p.summaries) > 0,
         "created_at": p.created_at.isoformat(),
         "updated_at": p.updated_at.isoformat(),
@@ -78,7 +80,7 @@ def serialize_project_detail(p: Project) -> dict:
     latest_summary = p.summaries[0] if p.summaries else None
     return {
         **serialize_project_summary(p),
-        "media_token": create_media_token(p.user_id, p.id),
+        "media_token": create_media_token(p.user_id, p.id) if p.uploaded_file else None,
         "error_message": p.error_message,
         "uploaded_file": (
             {
@@ -409,6 +411,56 @@ async def upload_project(
     }
 
 
+@router.post("/projects/text", status_code=201)
+def create_text_project(
+    body: TextProjectCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    text_clean = body.text.strip()
+    if not text_clean:
+        raise HTTPException(status_code=422, detail="Text content cannot be empty.")
+    clean_title = body.title.strip()[:255] or "Text Project"
+    source_type = body.source_type if body.source_type in {"text", "lecture", "meeting", "interview", "other"} else "text"
+    lang = (body.language or "auto").strip()[:32] or "auto"
+    word_count = len(text_clean.split())
+
+    pid = str(uuid.uuid4())
+    project = Project(
+        id=pid,
+        user_id=current_user.id,
+        title=clean_title,
+        source_type=source_type,
+        status="edited",
+        language=lang,
+    )
+    db.add(project)
+    db.flush()
+
+    db.add(
+        Transcript(
+            project_id=pid,
+            original_text=text_clean,
+            edited_text=text_clean,
+            language=lang,
+            script_mode="mixed",
+            word_count=word_count,
+            engine_used="text-input",
+        )
+    )
+    db.add(
+        ActivityLog(
+            user_id=current_user.id,
+            project_id=pid,
+            action="text_project_created",
+            details=f"Created text project '{clean_title}' ({word_count} words)",
+        )
+    )
+    db.commit()
+    db.refresh(project)
+    return serialize_project_detail(project)
+
+
 @router.get("/projects/{pid}")
 def get_project_detail(
     pid: str,
@@ -429,7 +481,7 @@ def update_project_meta(
     project = get_owned_project(db, pid, current_user.id)
     if body.title is not None:
         project.title = body.title.strip()
-    if body.source_type is not None and body.source_type in {"lecture", "meeting", "interview", "other"}:
+    if body.source_type is not None and body.source_type in {"text", "lecture", "meeting", "interview", "other"}:
         project.source_type = body.source_type
     if body.language is not None:
         project.language = body.language.strip()

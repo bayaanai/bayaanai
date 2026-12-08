@@ -754,5 +754,80 @@ describe("BayaanAI Cloudflare Pages Functions API", () => {
       baseEnv
     );
     expect(over72.status).toBe(422);
+
+    // 12. Standalone Text Studio project creation, bidirectional translate, native_urdu conversion, rename & exports
+    const textProjRes = await app.request(
+      "/api/projects/text",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokA}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "Standalone Urdu Text",
+          text: "آج کا اجلاس کلاؤڈ سرورلیس فن تعمیر پر ہے۔",
+          source_type: "text",
+          language: "ur",
+        }),
+      },
+      baseEnv
+    );
+    expect(textProjRes.status).toBe(201);
+    const textProj = await textProjRes.json();
+    expect(textProj.source_type).toBe("text");
+    expect(textProj.has_media).toBe(false);
+    expect(textProj.media_token).toBeNull();
+
+    const renameRes = await app.request(
+      `/api/projects/${textProj.id}`,
+      {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${tokA}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Renamed Cloud Translation", source_type: "text" }),
+      },
+      baseEnv
+    );
+    expect(renameRes.status).toBe(200);
+    expect((await renameRes.json()).title).toBe("Renamed Cloud Translation");
+
+    const enTrans = await app.request(
+      `/api/projects/${textProj.id}/transcript/translate`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokA}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ target_language: "en" }),
+      },
+      baseEnv
+    );
+    expect(enTrans.status).toBe(200);
+
+    const urTrans = await app.request(
+      `/api/projects/${textProj.id}/transcript/translate`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokA}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ target_language: "ur", text: "Cloud deployment succeeded." }),
+      },
+      baseEnv
+    );
+    expect(urTrans.status).toBe(200);
+
+    const nativeConv = await app.request(
+      `/api/projects/${textProj.id}/transcript/convert-script`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokA}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ target_script: "native_urdu", text: "Aaj ka session kamyab raha." }),
+      },
+      baseEnv
+    );
+    expect(nativeConv.status).toBe(200);
+    expect((await nativeConv.json()).script_mode).toBe("native");
+
+    const textFilterList = await app.request(
+      "/api/projects?source_type=text",
+      { headers: { Authorization: `Bearer ${tokA}` } },
+      baseEnv
+    );
+    expect(textFilterList.status).toBe(200);
+    expect((await textFilterList.json()).some((p: any) => p.id === textProj.id)).toBe(true);
   }, 45_000);
 });

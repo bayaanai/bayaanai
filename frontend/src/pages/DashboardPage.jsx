@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
+  AlertCircle,
   Clock,
   FileText,
   FolderPlus,
+  Languages,
   Mic,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -25,14 +28,18 @@ export default function DashboardPage() {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [langFilter, setLangFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [deletingId, setDeletingId] = useState("");
+  const [loadError, setLoadError] = useState("");
 
   const loadDashboard = useCallback(async () => {
+    setLoadError("");
     try {
       const params = new URLSearchParams();
       if (query.trim()) params.set("q", query.trim());
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (langFilter !== "all") params.set("language", langFilter);
+      if (sourceFilter !== "all") params.set("source_type", sourceFilter);
 
       const [st, list] = await Promise.all([
         apiFetch("/api/dashboard/stats"),
@@ -41,11 +48,13 @@ export default function DashboardPage() {
       setStats(st);
       setProjects(list || []);
     } catch (err) {
-      notify(err.message || "Failed to load dashboard.", "error");
+      const msg = err.message || "Failed to load dashboard.";
+      setLoadError(msg);
+      notify(msg, "error");
     } finally {
       setLoading(false);
     }
-  }, [query, statusFilter, langFilter, notify]);
+  }, [query, statusFilter, langFilter, sourceFilter, notify]);
 
   useEffect(() => {
     const t = setTimeout(loadDashboard, 180);
@@ -143,11 +152,41 @@ export default function DashboardPage() {
               <div className="eyebrow">Library</div>
               <h2 style={{ fontSize: 20, margin: "4px 0 0" }}>Your Projects</h2>
             </div>
-            <Link to="/upload" className="btn btn-primary btn-sm">
-              <FolderPlus size={15} />
-              Create New Project
-            </Link>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              <Link to="/translate" className="btn btn-secondary btn-sm">
+                <Languages size={15} />
+                Text &amp; Translate
+              </Link>
+              <Link to="/upload" className="btn btn-primary btn-sm">
+                <FolderPlus size={15} />
+                Upload Audio / Video
+              </Link>
+            </div>
           </div>
+
+          {loadError && (
+            <div
+              role="alert"
+              className="surface-panel"
+              style={{
+                padding: "10px 14px",
+                marginBottom: 14,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <AlertCircle size={15} />
+                <span>{loadError}</span>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadDashboard}>
+                <RefreshCw size={13} />
+                Retry
+              </button>
+            </div>
+          )}
 
           {/* Search & Filters */}
           <div className="filter-grid" style={{ marginBottom: 16 }}>
@@ -202,6 +241,20 @@ export default function DashboardPage() {
               <option value="pa">Punjabi</option>
               <option value="bn">Bengali</option>
               <option value="ta">Tamil</option>
+            </select>
+
+            <select
+              aria-label="Filter by source type"
+              className="select"
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+            >
+              <option value="all">All Types</option>
+              <option value="text">Text &amp; Translation</option>
+              <option value="lecture">Lecture</option>
+              <option value="meeting">Meeting</option>
+              <option value="interview">Interview</option>
+              <option value="other">Other</option>
             </select>
           </div>
 
@@ -264,9 +317,11 @@ export default function DashboardPage() {
                         marginTop: 5,
                       }}
                     >
-                      {p.source_type.toUpperCase()} · {formatBytes(p.file_size_bytes)} ·{" "}
-                      {formatDuration(p.duration_seconds)} ·{" "}
-                      {new Date(p.created_at).toLocaleDateString()}
+                      {p.source_type === "text" || !p.file_size_bytes
+                        ? `TEXT STUDIO · ${new Date(p.created_at).toLocaleDateString()}`
+                        : `${p.source_type.toUpperCase()} · ${formatBytes(p.file_size_bytes)} · ${formatDuration(
+                            p.duration_seconds
+                          )} · ${new Date(p.created_at).toLocaleDateString()}`}
                     </div>
                     {p.preview && (
                       <div
@@ -285,7 +340,13 @@ export default function DashboardPage() {
                     )}
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <Link
+                      to={`/projects/${p.id}/translate`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Translate
+                    </Link>
                     <Link
                       to={`/projects/${p.id}/editor`}
                       className="btn btn-secondary btn-sm"

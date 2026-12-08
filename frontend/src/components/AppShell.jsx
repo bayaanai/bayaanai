@@ -4,6 +4,7 @@ import {
   AudioWaveform,
   LayoutDashboard,
   Upload,
+  Languages,
   FileText,
   Sparkles,
   History,
@@ -19,6 +20,7 @@ import { useAuth } from "../context/AuthContext";
 const WORKSPACE_LINKS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/upload", label: "Upload Studio", icon: Upload },
+  { to: "/translate", label: "Text & Translation", icon: Languages },
   { to: "/editor", label: "Transcript Editor", icon: FileText },
   { to: "/summary", label: "AI Summary Studio", icon: Sparkles },
   { to: "/history", label: "Project History", icon: History },
