@@ -227,7 +227,7 @@ export default function UploadStudioPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.webm,.ogg,.flac,.mpeg,.mpga,.mov"
+              accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.webm,.ogg,.flac,.mpeg,.mpga,.mov,.mkv,.aac"
               style={{ display: "none" }}
               onChange={(e) => validateAndPick(e.target.files?.[0])}
             />
@@ -239,7 +239,7 @@ export default function UploadStudioPage() {
               or tap to browse files · Max {maxMb} MB
             </p>
             <span className="badge">
-              MP3 · WAV · M4A · MP4 · WEBM · OGG · FLAC · MOV
+              MP3 · WAV · M4A · MP4 · WEBM · OGG · FLAC · MOV · MKV · AAC
             </span>
           </div>
 

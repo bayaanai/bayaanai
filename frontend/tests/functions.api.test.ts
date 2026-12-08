@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../server/app";
 import { hashPassword, hashPasswordWithNeon, verifyPassword, verifyPasswordWithNeon } from "../server/auth";
-import { buildSupabaseHeaders, getSupabaseSecret, getSupabaseUrl } from "../server/storage";
+import { buildSupabaseHeaders, getSupabaseKeyDiagnostic, getSupabaseSecret, getSupabaseUrl } from "../server/storage";
 import type { CloudflareEnv } from "../server/types";
 
 // Mock @neondatabase/serverless with an in-memory relational SQL harness matching Postgres queries
@@ -852,5 +852,32 @@ describe("BayaanAI Cloudflare Pages Functions API", () => {
     expect(jwtHeaders.Authorization).toBe(
       "Bearer eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123"
     );
+
+    expect(getSupabaseKeyDiagnostic({ ...baseEnv, SUPABASE_SECRET_KEY: "sb_publishable_demo123" }).status).toBe(
+      "publishable_wrong_key"
+    );
+    expect(getSupabaseKeyDiagnostic(quotedSbEnv).status).toBe("secret_key");
+    expect(getSupabaseKeyDiagnostic(jwtEnv).status).toBe("legacy_jwt");
+
+    // Whitespace or Bearer prefix handling & fallback from publishable SUPABASE_SECRET_KEY to valid SUPABASE_SERVICE_ROLE_KEY
+    expect(
+      getSupabaseSecret({
+        ...baseEnv,
+        SUPABASE_SECRET_KEY: "   ",
+        SUPABASE_SERVICE_ROLE_KEY: "Bearer sb_secret_fallback_123",
+      })
+    ).toBe("sb_secret_fallback_123");
+
+    expect(
+      getSupabaseSecret({
+        ...baseEnv,
+        SUPABASE_SECRET_KEY: "sb_publishable_accidental",
+        SUPABASE_SERVICE_ROLE_KEY: "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123",
+      })
+    ).toBe("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123");
+
+    const anonPayload = btoa(JSON.stringify({ role: "anon" })).replace(/=/g, "");
+    const anonJwt = `eyJhbGciOiJIUzI1NiJ9.${anonPayload}.sig123`;
+    expect(getSupabaseKeyDiagnostic({ ...baseEnv, SUPABASE_SECRET_KEY: anonJwt }).status).toBe("anon_wrong_key");
   });
 });

@@ -18,18 +18,94 @@ const DISALLOWED_SIGNATURES: Uint8Array[] = [
   new Uint8Array([0x50, 0x4b, 0x03, 0x04]), // ZIP/DOCX
 ];
 
+function cleanEnvVal(raw?: string): string {
+  let val = (raw || "").trim();
+  val = val.replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  if (/^bearer\s+/i.test(val)) {
+    val = val.replace(/^bearer\s+/i, "").trim();
+  }
+  return val;
+}
+
+function tryReadJwtRole(token: string): string | null {
+  if (!token.startsWith("eyJ")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const parsed = JSON.parse(atob(padded)) as { role?: unknown };
+    return typeof parsed.role === "string" ? parsed.role.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isUsableServiceKey(key: string): boolean {
+  if (key.startsWith("sb_secret_")) return true;
+  if (key.startsWith("eyJ") && key.split(".").length === 3) {
+    return tryReadJwtRole(key) !== "anon";
+  }
+  return false;
+}
+
 export function getSupabaseSecret(env: CloudflareEnv): string {
-  const raw = (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  return raw.replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
+  const candidates = [cleanEnvVal(env.SUPABASE_SECRET_KEY), cleanEnvVal(env.SUPABASE_SERVICE_ROLE_KEY)].filter(Boolean);
+  return candidates.find(isUsableServiceKey) || candidates[0] || "";
 }
 
 export function getSupabaseUrl(env: CloudflareEnv): string {
-  const raw = (env.SUPABASE_URL || "").trim().replace(/^(['"])([\s\S]*)\1$/, "$2").trim();
-  return raw.replace(/\/+$/, "");
+  return cleanEnvVal(env.SUPABASE_URL).replace(/\/+$/, "");
 }
 
 export function getSupabaseBucket(env: CloudflareEnv): string {
-  return (env.SUPABASE_STORAGE_BUCKET || "bayaanai-media").trim();
+  return cleanEnvVal(env.SUPABASE_STORAGE_BUCKET) || "bayaanai-media";
+}
+
+export type SupabaseKeyStatus =
+  | "missing"
+  | "secret_key"
+  | "legacy_jwt"
+  | "publishable_wrong_key"
+  | "anon_wrong_key"
+  | "unknown_format";
+
+export function getSupabaseKeyDiagnostic(env: CloudflareEnv): {
+  status: SupabaseKeyStatus;
+  warning: string | null;
+} {
+  const key = getSupabaseSecret(env);
+  if (!key) {
+    return {
+      status: "missing",
+      warning: "SUPABASE_SECRET_KEY is not configured in Cloudflare Pages Secrets.",
+    };
+  }
+  if (key.startsWith("sb_publishable_")) {
+    return {
+      status: "publishable_wrong_key",
+      warning:
+        "SUPABASE_SECRET_KEY holds a publishable key (sb_publishable_...). Replace it in Cloudflare Pages Secrets with the project's Secret key (sb_secret_...) or service_role JWT.",
+    };
+  }
+  if (key.startsWith("sb_secret_")) {
+    return { status: "secret_key", warning: null };
+  }
+  if (key.startsWith("eyJ") && key.split(".").length === 3) {
+    if (tryReadJwtRole(key) === "anon") {
+      return {
+        status: "anon_wrong_key",
+        warning:
+          "SUPABASE_SECRET_KEY holds a legacy anon JWT instead of service_role. Replace it in Cloudflare Pages Secrets with the project's Secret key (sb_secret_...) or service_role JWT.",
+      };
+    }
+    return { status: "legacy_jwt", warning: null };
+  }
+  return {
+    status: "unknown_format",
+    warning:
+      "SUPABASE_SECRET_KEY format is unrecognized. Verify Cloudflare Pages Secrets uses a Supabase Secret key (sb_secret_...) or service_role JWT (eyJ...).",
+  };
 }
 
 export function usesSupabaseStorage(env: CloudflareEnv): boolean {
@@ -138,7 +214,9 @@ export async function createSignedUploadUrl(
 
   if (!resp.ok) {
     const msg = (await resp.text()).slice(0, 180);
-    throw new HttpError(502, `Could not prepare cloud upload URL (${resp.status}): ${msg}`);
+    const diag = getSupabaseKeyDiagnostic(env);
+    const hint = diag.warning ? ` ${diag.warning}` : "";
+    throw new HttpError(502, `Could not prepare cloud upload URL (${resp.status}): ${msg}${hint}`);
   }
   const data = (await resp.json()) as { url?: string; signedUrl?: string };
   let signedUrl = data.signedUrl || data.url || "";
@@ -189,7 +267,9 @@ export async function uploadBytesToSupabase(
   }
   if (!resp.ok) {
     const msg = (await resp.text()).slice(0, 180);
-    throw new HttpError(502, `Persistent storage upload error (${resp.status}): ${msg}`);
+    const diag = getSupabaseKeyDiagnostic(env);
+    const hint = diag.warning ? ` ${diag.warning}` : "";
+    throw new HttpError(502, `Persistent storage upload error (${resp.status}): ${msg}${hint}`);
   }
   return `supabase://${bucket}/${objectKey}`;
 }

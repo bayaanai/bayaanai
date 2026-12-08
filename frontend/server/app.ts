@@ -31,6 +31,7 @@ import {
   detectMediaKind,
   fetchStoredMediaBytes,
   getExtension,
+  getSupabaseKeyDiagnostic,
   GROQ_FREE_MAX_BYTES,
   guessMimeType,
   proxyRangeMediaResponse,
@@ -230,6 +231,7 @@ export function createApiApp() {
     const groqConfigured = Boolean((c.env.GROQ_API_KEY || "").trim());
     const geminiConfigured = Boolean((c.env.GEMINI_API_KEY || "").trim());
     const supaReady = usesSupabaseStorage(c.env);
+    const supaDiag = getSupabaseKeyDiagnostic(c.env);
     let dbOk = false;
     let schemaReady = false;
     try {
@@ -253,6 +255,8 @@ export function createApiApp() {
       auth_hashing: "bcrypt-12 (Neon pgcrypto) + legacy pbkdf2_sha256",
       storage_backend: supaReady ? "Supabase Storage (Persistent)" : "Not Configured",
       supabase_storage_configured: supaReady,
+      storage_key_status: supaDiag.status,
+      storage_warning: supaDiag.warning,
       direct_upload_supported: supaReady,
       max_upload_mb: getMaxUploadMb(c.env),
       max_stt_mb: Math.floor(GROQ_FREE_MAX_BYTES / (1024 * 1024)),

@@ -139,7 +139,7 @@ export default function ContactPage() {
                       <option value="technical">Transcription / AI Setup</option>
                       <option value="languages">Urdu-English &amp; Languages</option>
                       <option value="exports">Document Exports (PDF / DOCX / SRT)</option>
-                      <option value="deployment">AWS EC2 Deployment</option>
+                      <option value="deployment">Cloudflare Pages &amp; Deployment</option>
                       <option value="general">General Feedback</option>
                     </select>
                   </div>

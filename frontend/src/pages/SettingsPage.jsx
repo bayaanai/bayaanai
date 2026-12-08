@@ -175,6 +175,9 @@ export default function SettingsPage() {
                 <option value="Roman Urdu">Roman Urdu</option>
                 <option value="Bilingual Urdu-English">Bilingual Urdu-English</option>
                 <option value="Hindi">Hindi</option>
+                <option value="Punjabi">Punjabi</option>
+                <option value="Bengali">Bengali</option>
+                <option value="Tamil">Tamil</option>
               </select>
             </div>
 
@@ -271,6 +274,12 @@ export default function SettingsPage() {
                 FFmpeg: {sysStatus.ffmpeg_available ? "Available" : sysStatus.cloud_serverless ? "Cloud 25 MB direct" : "Missing"}
                 <br />
                 FFprobe: {sysStatus.ffprobe_available ? "Available" : sysStatus.cloud_serverless ? "Browser metadata" : "Missing"}
+                {sysStatus.storage_warning && (
+                  <>
+                    <br />
+                    <span style={{ color: "#fbbf24" }}>Warning: {sysStatus.storage_warning}</span>
+                  </>
+                )}
               </div>
             </div>
 
